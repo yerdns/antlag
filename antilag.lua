@@ -101,8 +101,7 @@ local KEY_CONFIG = {
     --    Formatos antigos (KEY  ou  KEY|2026-12-31) continuam valendo.
     --  • JSON: {"keys": {"KEY": {"exp": 1767225600, "plan": "7D", "hwid": "*", "status": "active"}}}
     --    ou os antigos {"keys": {"KEY": "2026-12-31"}} / {"keys": ["KEY"]}
-    RemoteKeysURL = "",
-
+RemoteKeysURL = "https://raw.githubusercontent.com/yerdns/formiga/principal/keys.txt",
     -- Com o Anti-Lag aberto, a lista remota é consultada de novo a cada
     -- X minutos: key revogada ou apagada da lista é bloqueada na hora.
     -- Falha de rede nessa checagem NÃO bloqueia (o prazo continua valendo).
