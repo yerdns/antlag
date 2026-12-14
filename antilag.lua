@@ -1,5 +1,5 @@
 --========================================================
--- YERDNA ANTI LAG 7.4
+-- YERDNA ANTI LAG 7.6 PET-SAFE
 -- STEAL A BRAINROT EDITION + SISTEMA DE KEY
 -- Otimizador LOCAL (client-side / LocalScript)
 --
@@ -63,6 +63,32 @@
 --    e libera a MasterKey de teste.
 --  • Erro ao abrir o painel aparece na tela de key (antes sumia).
 --
+-- 7.5 PET-SAFE — VARIAÇÃO QUE PRESERVA PETS/BRAINROTS E ESTEIRA:
+--  • Pets da esteira e das bases ficam 100% intactos: nada é escondido,
+--    ancorado, desancorado, congelado, re-texturizado ou desativado neles
+--    (scripts, animações, BillboardGui, ProximityPrompt, ClickDetector).
+--  • Proteção automática por: nome (Brainrot, Pet, Conveyor, Esteira,
+--    Belt, Track, Carpet, Animal, Rare, Legendary, Mythic, God, Secret...),
+--    modelo animado que não é jogador (Humanoid/AnimationController),
+--    BillboardGui com renda/preço ("$/s", raridade) e ProximityPrompt de
+--    compra/roubo. Pets que spawnam depois também são protegidos.
+--  • Enfeites (árvores, pedras, cercas, plantas, postes, prédios
+--    externos...) ficam invisíveis mas continuam SÓLIDOS (ninguém cai).
+--  • Botões, pads, chão e peças com toque/prompt nunca são escondidos.
+--  • Luzes extras desligadas fora dos pets. Sistema de Key inalterado.
+--
+-- 7.6 — KEY E HWID CORRIGIDOS:
+--  • HWID: lê ClientId do Roblox, gethwid() e get_hwid() e aceita a key
+--    se o HWID cadastrado bater com QUALQUER um (troca de executor ou
+--    falha de um método não bloqueia mais o cliente).
+--  • Comparação normalizada: maiúsculas, sem espaços, \r\n, aspas,
+--    chaves e hífens. HWID "*", vazio, ANY ou QUALQUER = qualquer aparelho.
+--  • keys.txt: formato KEY|EXPIRACAO|PLANO|HWID|STATUS lido por POSIÇÃO;
+--    status active/ativo/ativa liberam (antes "ativo" virava HWID).
+--  • VERIFICAR KEY sempre baixa a lista de novo (URL única + no-cache).
+--  • RESETAR KEY SALVA apaga o arquivo e o estado na hora.
+--  • Tela mostra o HWID do aparelho e o motivo real de cada recusa.
+--
 -- Atalho no PC: RightShift mostra/esconde o painel.
 --========================================================
 
@@ -101,7 +127,10 @@ local KEY_CONFIG = {
     --    Formatos antigos (KEY  ou  KEY|2026-12-31) continuam valendo.
     --  • JSON: {"keys": {"KEY": {"exp": 1767225600, "plan": "7D", "hwid": "*", "status": "active"}}}
     --    ou os antigos {"keys": {"KEY": "2026-12-31"}} / {"keys": ["KEY"]}
-RemoteKeysURL = "https://raw.githubusercontent.com/yerdns/antlag/refs/heads/main/keys.txt",    -- X minutos: key revogada ou apagada da lista é bloqueada na hora.
+    RemoteKeysURL = "",
+
+    -- Com o Anti-Lag aberto, a lista remota é consultada de novo a cada
+    -- X minutos: key revogada ou apagada da lista é bloqueada na hora.
     -- Falha de rede nessa checagem NÃO bloqueia (o prazo continua valendo).
     RemoteRecheckMinutes = 10,
 
@@ -143,6 +172,8 @@ function KeyStorage.available()
 end
 
 -- expiresAt = 0 no arquivo significa PERMANENTE.
+-- O arquivo NUNCA guarda HWID para validar: o HWID é sempre lido do
+-- aparelho na hora e a key é sempre conferida de novo na lista remota.
 function KeyStorage.save(key, license)
     if not KeyStorage.available() then
         return false
@@ -235,13 +266,26 @@ local PLANS = {
 }
 
 -- Status que bloqueiam a key na lista remota (maiúsculas)
+-- Status (comparados depois de normalizeStatus: maiúsculas, só letras/números)
 local BLOCKED_STATUS = {
-    REVOKED = true, BANNED = true, BLOCKED = true, DISABLED = true,
-    REVOGADA = true, BANIDA = true, BLOQUEADA = true, INATIVA = true,
+    REVOKED = true, BANNED = true, BLOCKED = true, DISABLED = true, INACTIVE = true,
+    SUSPENDED = true, OFF = true, FALSE = true, ["0"] = true,
+    REVOGADA = true, REVOGADO = true, BANIDA = true, BANIDO = true,
+    BLOQUEADA = true, BLOQUEADO = true, INATIVA = true, INATIVO = true,
+    DESATIVADA = true, DESATIVADO = true, SUSPENSA = true, SUSPENSO = true,
 }
 local ACTIVE_STATUS = {
-    ACTIVE = true, ATIVA = true, OK = true,
+    ACTIVE = true, ATIVO = true, ATIVA = true, OK = true, ON = true, ENABLED = true,
+    TRUE = true, ["1"] = true, YES = true, SIM = true, LIBERADO = true, LIBERADA = true,
 }
+
+-- "Active", " ativo\r", "\"ATIVO\"" → "ATIVO". Função pura.
+local function normalizeStatus(value)
+    if value == nil or value == false then
+        return ""
+    end
+    return (string.gsub(string.upper(tostring(value)), "[^%w]", ""))
+end
 
 local function planName(code)
     local plan = code and PLANS[code]
@@ -277,7 +321,10 @@ end
 -- Aceita: timestamp Unix (número ou texto), "AAAA-MM-DD" (vale até
 -- 23:59:59 UTC desse dia, igual às versões antigas), e para permanente:
 -- vazio, false, 0, "0", "PERM", "NEVER", "LIFETIME", "PERMANENTE".
-local PERMANENT_WORDS = { PERM = true, NEVER = true, LIFETIME = true, PERMANENTE = true }
+local PERMANENT_WORDS = {
+    PERM = true, NEVER = true, LIFETIME = true, PERMANENTE = true,
+    NUNCA = true, VITALICIO = true, ["*"] = true, ["-"] = true,
+}
 
 local function parseExpiration(value)
     if value == nil or value == false or value == 0 then
@@ -357,22 +404,87 @@ local function nowUnix()
     return os.time()
 end
 
--- HWID do aparelho: gethwid() do executor, senão o ClientId do Roblox.
--- O cliente manda este valor (botão COPIAR MEU HWID) para você prender a key.
-local function getHwid()
-    if isFn(gethwid) then
-        local ok, value = pcall(gethwid)
-        if ok and type(value) == "string" and trim(value) ~= "" then
-            return string.upper(trim(value))
+--========================================================
+-- HWID (PC E MOBILE)
+-- Lê TODOS os identificadores disponíveis e aceita a key se o HWID da
+-- lista bater com QUALQUER um deles. Assim, se num dia o executor falhar
+-- em um método (ou o cliente trocar de executor no mesmo aparelho), a
+-- key continua valendo pelo outro.
+--  1) RbxAnalyticsService:GetClientId()  — do Roblox, igual em qualquer
+--     executor do mesmo aparelho (principal: é o que o botão copia)
+--  2) gethwid()   — do executor, se existir
+--  3) get_hwid()  — do executor, se existir
+-- Cada chamada é protegida por pcall: nil, erro ou valor estranho são
+-- ignorados sem quebrar o script.
+--========================================================
+
+-- Forma de COMPARAR HWIDs: maiúsculas e só letras/números. Remove espaço,
+-- \r, \n, aspas, chaves {} e hífens. Função pura.
+local function normalizeHwid(value)
+    if value == nil or value == false then
+        return ""
+    end
+    return (string.gsub(string.upper(tostring(value)), "[^%w]", ""))
+end
+
+-- HWID da lista que libera qualquer aparelho: "*", vazio, ANY, ALL,
+-- QUALQUER, TODOS (com ou sem aspas/espaços). Função pura.
+local ANY_HWID_WORDS = { ANY = true, ALL = true, QUALQUER = true, TODOS = true }
+local function isAnyHwid(value)
+    local n = normalizeHwid(value)
+    return n == "" or ANY_HWID_WORDS[n] == true
+end
+
+local HWID_SOURCES = {
+    { "ClientId", function()
+        return game:GetService("RbxAnalyticsService"):GetClientId()
+    end },
+    { "gethwid", function()
+        if isFn(gethwid) then
+            return gethwid()
+        end
+        return nil
+    end },
+    { "get_hwid", function()
+        if isFn(get_hwid) then
+            return get_hwid()
+        end
+        return nil
+    end },
+}
+
+-- Retorna { {source, raw, norm}, ... } sem repetidos; o 1º é o principal.
+local function getHwidCandidates()
+    local list, seen = {}, {}
+    for _, entry in ipairs(HWID_SOURCES) do
+        local ok, value = pcall(entry[2])
+        if ok and (type(value) == "string" or type(value) == "number") then
+            local raw = trim(tostring(value))
+            local norm = normalizeHwid(raw)
+            if #norm >= 4 and #norm <= 200 and not seen[norm] then
+                seen[norm] = true
+                list[#list + 1] = { source = entry[1], raw = raw, norm = norm }
+            end
         end
     end
-    local ok, value = pcall(function()
-        return game:GetService("RbxAnalyticsService"):GetClientId()
-    end)
-    if ok and type(value) == "string" and value ~= "" then
-        return string.upper(value)
+    return list
+end
+
+-- HWID principal (o que aparece na tela e é copiado), ou nil.
+local function getHwid()
+    local list = getHwidCandidates()
+    return list[1] and list[1].raw or nil
+end
+
+-- O HWID cadastrado bate com algum identificador deste aparelho? Função pura.
+local function hwidMatches(listHwid, candidates)
+    local want = normalizeHwid(listHwid)
+    for _, c in ipairs(candidates) do
+        if c.norm == want then
+            return true, c.source
+        end
     end
-    return nil
+    return false, nil
 end
 
 --========================================================
@@ -415,33 +527,44 @@ local function toRawUrl(url)
     return url
 end
 
--- GET com o que o executor tiver: game:HttpGet, depois request/http_request/syn.request.
--- Retorna: corpo ou nil, mensagem de erro.
+-- GET sem cache. 1º request/http_request/syn.request com cabeçalhos
+-- no-cache; se não existir ou falhar, game:HttpGet. Retorna: corpo ou nil, erro.
+local NO_CACHE_HEADERS = {
+    ["Cache-Control"] = "no-cache, no-store, max-age=0",
+    ["Pragma"] = "no-cache",
+}
+
 local function httpGet(url)
-    local ok, body = pcall(function()
-        return game:HttpGet(url)
-    end)
-    if ok and type(body) == "string" then
-        return body, nil
-    end
-    local err = "HttpGet: " .. tostring(body)
+    local errors = {}
 
     local req = (isFn(request) and request)
         or (isFn(http_request) and http_request)
         or (typeof(syn) == "table" and isFn(syn.request) and syn.request)
         or (typeof(http) == "table" and isFn(http.request) and http.request)
     if req then
-        local okReq, res = pcall(req, { Url = url, Method = "GET" })
+        local okReq, res = pcall(req, { Url = url, Method = "GET", Headers = NO_CACHE_HEADERS })
         if okReq and type(res) == "table" then
             local code = tonumber(res.StatusCode)
             if type(res.Body) == "string" and (code == nil or (code >= 200 and code < 300)) then
                 return res.Body, nil
             end
-            return nil, "HTTP " .. tostring(res.StatusCode)
+            if code == 404 then
+                return nil, "HTTP 404: arquivo não encontrado (link errado?)"
+            end
+            errors[#errors + 1] = "request: HTTP " .. tostring(res.StatusCode)
+        else
+            errors[#errors + 1] = "request: " .. tostring(res)
         end
-        err = err .. " | request: " .. tostring(res)
     end
-    return nil, err
+
+    local ok, body = pcall(function()
+        return game:HttpGet(url)
+    end)
+    if ok and type(body) == "string" then
+        return body, nil
+    end
+    errors[#errors + 1] = "HttpGet: " .. tostring(body)
+    return nil, table.concat(errors, " | ")
 end
 
 -- Baixa com tempo limite (não trava a tela). Retorna: corpo ou nil, erro.
@@ -463,11 +586,13 @@ local function fetchRemote(url)
     return result, failure
 end
 
--- Anti-cache: ?t=<hora> (ou &t= se a URL já tiver parâmetros).
+-- Anti-cache: ?t=<hora>_<aleatório> (ou &t= se a URL já tiver
+-- parâmetros). Cada VERIFICAR KEY gera uma URL nova: nem o executor nem a
+-- CDN devolvem uma cópia guardada desta URL.
 local function remoteListUrl()
     local url = toRawUrl(KEY_CONFIG.RemoteKeysURL)
     local separator = string.find(url, "?", 1, true) and "&" or "?"
-    return url .. separator .. "t=" .. tostring(os.time())
+    return url .. separator .. "t=" .. tostring(os.time()) .. "_" .. tostring(math.random(100000, 999999))
 end
 
 local function fetchRemoteList()
@@ -548,23 +673,40 @@ local function parseRemoteKeys(body)
         return { keys = keys, count = count }, nil
     end
 
+    -- \r\n, \n ou \r; espaços nas bordas; linhas vazias e # ignoradas.
     for line in string.gmatch(body, "[^\r\n]+") do
         line = trim(line)
         if line ~= "" and string.sub(line, 1, 1) ~= "#" then
             local fields = {}
             for field in string.gmatch(line .. "|", "([^|]*)|") do
+                -- tira espaços e aspas das pontas de cada campo
+                field = trim(field)
+                field = string.gsub(field, "^[\"']+", "")
+                field = string.gsub(field, "[\"']+$", "")
                 fields[#fields + 1] = trim(field)
             end
             local record = { exp = fields[2] or "" }
-            for i = 3, #fields do
-                local f = string.upper(fields[i])
-                if f ~= "" then
-                    if PLANS[f] and not record.plan then
-                        record.plan = f
-                    elseif BLOCKED_STATUS[f] or ACTIVE_STATUS[f] then
-                        record.status = f
-                    elseif not record.hwid then
-                        record.hwid = fields[i]
+            if #fields >= 5 then
+                -- Formato oficial, POSICIONAL: KEY|EXPIRACAO|PLANO|HWID|STATUS
+                local plan = string.upper(fields[3])
+                record.plan = PLANS[plan] and plan or (plan ~= "" and plan or nil)
+                record.hwid = fields[4]
+                record.status = fields[5]
+            else
+                -- Linhas curtas/antigas: KEY, KEY|EXP, KEY|EXP|PLANO|HWID,
+                -- KEY|EXP|HWID|STATUS... (campos reconhecidos pelo conteúdo)
+                for i = 3, #fields do
+                    local f = fields[i]
+                    local upper = string.upper(f)
+                    local st = normalizeStatus(f)
+                    if f ~= "" then
+                        if PLANS[upper] and not record.plan then
+                            record.plan = upper
+                        elseif BLOCKED_STATUS[st] or ACTIVE_STATUS[st] then
+                            record.status = f
+                        elseif not record.hwid then
+                            record.hwid = f
+                        end
                     end
                 end
             end
@@ -577,12 +719,19 @@ local function parseRemoteKeys(body)
     return { keys = keys, count = count }, nil
 end
 
--- Decide se UM registro libera o acesso. Função pura (now e hwid são
--- parâmetros). Permanente = expiração nil: nunca é comparada com a hora.
+-- Decide se UM registro libera o acesso. Função pura (now e a lista de
+-- HWIDs do aparelho são parâmetros). Permanente = expiração nil.
 -- Retorna: ok, mensagem, licença { key, plan, expiresAt (nil = permanente), source }
-local function evaluateRecord(key, record, now, hwid, source)
-    if record.status and BLOCKED_STATUS[record.status] then
-        return false, "Key revogada. Fale com o vendedor.", nil
+local function evaluateRecord(key, record, now, hwidCandidates, source)
+    local status = normalizeStatus(record.status)
+    if status ~= "" then
+        if BLOCKED_STATUS[status] then
+            return false, "Key bloqueada/revogada na lista (status: " .. tostring(record.status) .. ").", nil
+        end
+        if not ACTIVE_STATUS[status] then
+            return false, "Status desconhecido na lista: \"" .. tostring(record.status)
+                .. "\" (use active ou ativo).", nil
+        end
     end
 
     local okExp, expiresAt = parseExpiration(record.exp)
@@ -593,13 +742,13 @@ local function evaluateRecord(key, record, now, hwid, source)
         return false, "Key expirada em " .. formatDateUtc(expiresAt) .. ".", nil
     end
 
-    local lock = record.hwid
-    if lock and lock ~= "" and lock ~= "*" then
-        if not hwid then
-            return false, "Key presa a HWID, mas este executor não informa HWID.", nil
+    if not isAnyHwid(record.hwid) then
+        local candidates = hwidCandidates or {}
+        if #candidates == 0 then
+            return false, "Key presa a um HWID, mas este executor não informa nenhum HWID.", nil
         end
-        if string.upper(lock) ~= hwid then
-            return false, "Key presa a outro aparelho (HWID diferente).", nil
+        if not hwidMatches(record.hwid, candidates) then
+            return false, "HWID diferente do cadastrado. Seu HWID: " .. candidates[1].raw, nil
         end
     end
 
@@ -636,11 +785,17 @@ local function validateKey(rawKey, saved)
     local display = normalizeKey(rawKey)
     local canon = canonicalKey(rawKey)
     local now = nowUnix()
-    local hwid = getHwid()
+    local hwids = getHwidCandidates() -- lido NA HORA, nunca do arquivo salvo
 
     debugLog("Digitado:", showBytes(rawKey, 120))
     debugLog("Normalizada:", display, "| comparação:", canon)
-    debugLog("Agora (servidor):", now, "| os.time():", os.time(), "| HWID:", hwid or "nenhum")
+    debugLog("Agora (servidor):", now, "| os.time():", os.time())
+    if #hwids == 0 then
+        debugLog("HWIDs deste aparelho: nenhum método funcionou")
+    end
+    for i, c in ipairs(hwids) do
+        debugLog(string.format("HWID %d (%s): %s  | comparação: %s", i, c.source, c.raw, c.norm))
+    end
 
     if canon == "" then
         return false, "Cole uma key primeiro.", false, false, nil
@@ -660,7 +815,7 @@ local function validateKey(rawKey, saved)
     local localRecord = findLocalRecord(canon)
     if localRecord then
         debugLog("Encontrada em LocalKeys. Expiração:", expLog(localRecord, now))
-        local ok, message, license = evaluateRecord(canon, localRecord, now, hwid, "local")
+        local ok, message, license = evaluateRecord(canon, localRecord, now, hwids, "local")
         debugLog("Resultado:", ok, message)
         return ok, message, ok, false, license
     end
@@ -695,8 +850,10 @@ local function validateKey(rawKey, saved)
             return false, string.format("Key não encontrada na lista (%d keys lidas). Exportou e salvou a lista?", list.count),
                 false, false, nil
         end
-        debugLog("Encontrada na lista. Expiração:", expLog(record, now), "| HWID da key:", record.hwid or "*")
-        local ok, message, license = evaluateRecord(canon, record, now, hwid, "remote")
+        debugLog("Encontrada na lista. Expiração:", expLog(record, now),
+            "| HWID da key:", record.hwid or "*", "→", isAnyHwid(record.hwid) and "qualquer aparelho" or normalizeHwid(record.hwid),
+            "| Status:", record.status or "(vazio = ativo)")
+        local ok, message, license = evaluateRecord(canon, record, now, hwids, "remote")
         debugLog("Resultado:", ok, message)
         return ok, message, ok, false, license
     end
@@ -757,7 +914,7 @@ local function StartAntiLag(license)
     local PlayerGui = Player:WaitForChild("PlayerGui")
 
     -- Fecha versões anteriores (o Destroying delas restaura tudo).
-    for _, name in ipairs({ "YerdnaAntiLag60", "YerdnaAntiLag61", "YerdnaAntiLag62", "YerdnaAntiLag63", "YerdnaAntiLag70", "YerdnaAntiLag71", "YerdnaAntiLag72", "YerdnaAntiLag73", "YerdnaAntiLag74" }) do
+    for _, name in ipairs({ "YerdnaAntiLag60", "YerdnaAntiLag61", "YerdnaAntiLag62", "YerdnaAntiLag63", "YerdnaAntiLag70", "YerdnaAntiLag71", "YerdnaAntiLag72", "YerdnaAntiLag73", "YerdnaAntiLag74", "YerdnaAntiLag75", "YerdnaAntiLag76" }) do
         local previous = PlayerGui:FindFirstChild(name)
         if previous then
             previous:Destroy()
@@ -776,14 +933,55 @@ local function StartAntiLag(license)
         DisableTerrainDecoration = true,  -- grama animada e ondas da água
 
         -- Brainrots (pets) fora da mão dos jogadores
-        FreezeBrainrots      = true,  -- para as animações (Animator/AnimationTrack)
-        AnchorBrainrots      = true,  -- Anchored = true (liberado ao chegar perto / pegar)
+        -- PET-SAFE: brainrots NÃO são congelados nem ancorados nesta variação
+        FreezeBrainrots      = false, -- (true na versão normal)
+        AnchorBrainrots      = false, -- (true na versão normal)
+
+        -- Proteção de pets/brainrots/esteira (PET-SAFE)
+        ProtectPets = true,
+        -- Palavra inteira do nome (CamelCase/_/espaço separam; aceita plural)
+        PetKeywords = {
+            "brainrot", "pet", "conveyor", "esteira", "belt", "track", "carpet",
+            "animal", "rare", "legendary", "mythic", "god", "godly", "secret",
+            "epic", "common", "uncommon",
+        },
+        -- Texto de BillboardGui que identifica pet (minúsculas, trecho)
+        PetTextHints = {
+            "/s", "legendary", "mythic", "secret", "brainrot god", "epic", "rare",
+        },
+        -- ActionText/ObjectText de ProximityPrompt de pet (minúsculas, trecho)
+        PetPromptHints = {
+            "steal", "roubar", "buy", "comprar", "purchase", "grab", "pegar",
+            "collect", "coletar", "pick", "place", "colocar", "sell", "vender",
+        },
+        -- Dono da evidência (prompt/billboard) = Model pai; se ele for maior
+        -- que isto, protege só a peça que segura o prompt/billboard.
+        PetOwnerMaxDescendants = 400,
+        PetTextWatchMax        = 600, -- máx. textos de billboard observados
+
+        -- Peças funcionais: nunca escondidas nem sem colisão
+        FunctionalKeywords = {
+            "button", "pad", "collect", "claim", "lock", "laser", "sell",
+            "spawn", "checkpoint", "floor", "ground", "baseplate", "door", "gate",
+        },
+
+        -- Enfeites estáticos: invisíveis, mas a colisão continua
+        DecorKeywords = {
+            "rock", "stone", "pedra", "fence", "cerca", "bush", "arbusto",
+            "flower", "flor", "plant", "planta", "decor", "decoration", "deco",
+            "enfeite", "building", "predio", "lamp", "lamppost", "streetlight",
+            "poste", "cloud", "nuvem", "palm", "statue", "estatua", "leaves",
+            "leaf", "trunk", "mountain", "montanha", "cactus", "mushroom",
+        },
+        DecorRemoveCollision = false, -- true = enfeites também sem colisão
+
+        DisableLights = true, -- PointLight/SpotLight/SurfaceLight fora dos pets
 
         -- Máquinas do mapa / das bases
         HideMachines         = true,
         DisableMachineScripts = true, -- só scripts LOCAIS dentro de máquinas
         MachineKeywords = {
-            "machine", "maquina", "máquina", "conveyor", "esteira",
+            "machine", "maquina", "máquina", -- conveyor/esteira: protegidos no PET-SAFE
             "upgrader", "craft", "fuse", "fusion", "fusao", "fusão",
             "generator", "gerador",
         },
@@ -1345,23 +1543,28 @@ local function StartAntiLag(license)
         return false
     end
 
-    -- Função pura: decide só pelo nome.
-    local function nameIsHeavyStructure(name)
+    -- Função pura: "structure" (portal/roleta/natal/loja), "decor" (enfeite
+    -- estático) ou false, só pelo nome.
+    local function nameStructureKind(name)
         local tokens = tokenize(name)
         if tokensContain(tokens, CONFIG.StructureExcludeKeywords) then
             return false
         end
         if tokensContain(tokens, CONFIG.StructureTokenKeywords) then
-            return true
+            return "structure"
         end
         local lower = string.lower(name)
         for _, kw in ipairs(CONFIG.StructureSubstringKeywords) do
             if string.find(lower, kw, 1, true) then
-                return true
+                return "structure"
             end
+        end
+        if tokensContain(tokens, CONFIG.DecorKeywords) then
+            return "decor"
         end
         return false
     end
+
 
     -- Modelo com Humanoid/AnimationController (brainrot/NPC) nunca vira
     -- estrutura pelo PRÓPRIO nome (ex.: um brainrot chamado "Gift..." na base).
@@ -1385,18 +1588,185 @@ local function StartAntiLag(license)
             if cached == nil then
                 local candidate = a:IsA("Model") or a:IsA("BasePart") or a:IsA("Folder")
                 if candidate and isCreatureModel(a) then
-                    cached = nameIsHeavyStructure(a.Name) and nameIsShopNpc(a.Name)
+                    cached = nameIsShopNpc(a.Name) and nameStructureKind(a.Name) or false
                 else
-                    cached = candidate and nameIsHeavyStructure(a.Name)
+                    cached = candidate and nameStructureKind(a.Name) or false
                 end
-                structureCache[a] = cached and true or false
+                structureCache[a] = cached
             end
             if cached then
-                return a
+                return a, cached -- segundo valor: "structure" ou "decor"
             end
             a = a.Parent
         end
-        return nil
+        return nil, nil
+    end
+
+    --========================================================
+    -- PET-SAFE: PROTEÇÃO DE PETS / BRAINROTS / ESTEIRA
+    -- Um objeto é protegido se ELE ou QUALQUER ancestral:
+    --  • tiver nome com PetKeywords (Brainrot, Pet, Conveyor, Esteira...);
+    --  • for Model animado (Humanoid/AnimationController) que não é jogador;
+    --  • tiver sido marcado por evidência (billboard "$/s"/raridade,
+    --    prompt de compra/roubo, Humanoid chegando depois).
+    -- Objeto protegido: nenhum modo mexe nele nem nos descendentes.
+    --========================================================
+    local petCache       = setmetatable({}, WEAK) -- [inst] = true/false (nome/animado)
+    local petMarked      = setmetatable({}, WEAK) -- [inst] = true (por evidência)
+    local funcCache      = setmetatable({}, WEAK) -- [inst] = true/false (nome funcional)
+    local ownerSizeCache = setmetatable({}, WEAK) -- [model] = nº de descendentes
+    local textWatch      = setmetatable({}, WEAK) -- [TextLabel] = conexão
+    local textWatchCount = 0
+
+    local function nameIsPet(name)
+        return tokensContain(tokenize(name), CONFIG.PetKeywords)
+    end
+
+    -- Animado e não é personagem de jogador = pet/brainrot (ou NPC).
+    local function isPetCreature(a)
+        return isCreatureModel(a) and not Players:GetPlayerFromCharacter(a)
+    end
+
+    local function isPetProtected(obj)
+        if not CONFIG.ProtectPets then
+            return false
+        end
+        local a = obj
+        while a and a ~= Workspace do
+            if petMarked[a] then
+                return true
+            end
+            local cached = petCache[a]
+            if cached == nil then
+                cached = ((a:IsA("Model") or a:IsA("Folder") or a:IsA("BasePart")) and nameIsPet(a.Name))
+                    or isPetCreature(a)
+                petCache[a] = cached and true or false
+            end
+            if cached then
+                return true
+            end
+            a = a.Parent
+        end
+        return false
+    end
+
+    local function containsHint(text, hints)
+        if type(text) ~= "string" or text == "" then
+            return false
+        end
+        local lower = string.lower(text)
+        for _, hint in ipairs(hints) do
+            if string.find(lower, hint, 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- "$1.2K/s", "Legendary", "Brainrot God"... Função pura.
+    local function textIsPetInfo(text)
+        return containsHint(text, CONFIG.PetTextHints)
+    end
+
+    local function descendantCount(model)
+        local n = ownerSizeCache[model]
+        if n == nil then
+            n = #model:GetDescendants()
+            ownerSizeCache[model] = n
+        end
+        return n
+    end
+
+    -- Quem a evidência protege: o Model pai (se não for gigante, tipo a
+    -- base inteira) ou só a peça que segura o prompt/billboard.
+    local function ownerFor(inst)
+        local model = inst:FindFirstAncestorOfClass("Model")
+        if model and not Players:GetPlayerFromCharacter(model)
+            and descendantCount(model) <= CONFIG.PetOwnerMaxDescendants then
+            return model
+        end
+        return inst:FindFirstAncestorWhichIsA("BasePart")
+    end
+
+    -- Marca como pet e DESFAZ tudo o que já tinha sido mudado nele
+    -- (material, transparência, efeitos, Massinha...).
+    local function markPet(owner)
+        if not owner or petMarked[owner] or getCharacterOf(owner) then
+            return
+        end
+        petMarked[owner] = true
+        restoreSubtree(owner)
+    end
+
+    local function watchLabelText(label)
+        if textWatch[label] or textWatchCount >= CONFIG.PetTextWatchMax then
+            return
+        end
+        local ok, conn = pcall(function()
+            return label:GetPropertyChangedSignal("Text"):Connect(function()
+                if textIsPetInfo(label.Text) then
+                    local c = textWatch[label]
+                    if c then
+                        c:Disconnect()
+                        textWatch[label] = nil
+                        textWatchCount -= 1
+                    end
+                    markPet(ownerFor(label))
+                end
+            end)
+        end)
+        if ok then
+            textWatch[label] = conn
+            textWatchCount += 1
+        end
+    end
+
+    -- Olha UM objeto procurando prova de que ele pertence a um pet.
+    local function checkPetEvidence(obj, cls)
+        if cls == "Humanoid" or cls == "AnimationController" then
+            local model = obj:FindFirstAncestorOfClass("Model")
+            if model and isPetCreature(model) then
+                markPet(model)
+            end
+        elseif cls == "ProximityPrompt" then
+            local okA, action = pcall(getP, obj, "ActionText")
+            local okO, object = pcall(getP, obj, "ObjectText")
+            if (okA and containsHint(action, CONFIG.PetPromptHints))
+                or (okO and containsHint(object, CONFIG.PetPromptHints)) then
+                markPet(ownerFor(obj))
+            end
+        elseif cls == "TextLabel" or cls == "TextButton" then
+            if obj:FindFirstAncestorOfClass("BillboardGui") then
+                local okT, text = pcall(getP, obj, "Text")
+                if okT and textIsPetInfo(text) then
+                    markPet(ownerFor(obj))
+                else
+                    watchLabelText(obj) -- o jogo pode preencher o texto depois
+                end
+            end
+        end
+    end
+
+    -- Peça funcional: botão/pad/chão pelo nome, ou com toque/prompt/clique.
+    local function isFunctionalPart(part)
+        if part:FindFirstChildOfClass("TouchTransmitter")
+            or part:FindFirstChildOfClass("ClickDetector")
+            or part:FindFirstChildWhichIsA("ProximityPrompt", true) then
+            return true
+        end
+        local a = part
+        while a and a ~= Workspace do
+            local cached = funcCache[a]
+            if cached == nil then
+                cached = tokensContain(tokenize(a.Name), CONFIG.FunctionalKeywords)
+                funcCache[a] = cached
+            end
+            if cached then
+                return true
+            end
+            a = a.Parent
+        end
+        return false
     end
 
     -- Tamanho da caixa alinhada aos eixos do mundo. Função pura.
@@ -1469,11 +1839,21 @@ local function StartAntiLag(license)
             if cls == "Terrain" then
                 return false
             end
-            -- Chão (placa larga e fina), peça sob você ou já pisada:
-            -- fica invisível, mas a colisão NÃO é tirada.
-            local keepSolid = floorProtected[obj] or isFloorLike(obj) or supportsLocalPlayer(obj)
+            -- Botão/pad/peça com toque ou prompt: continua visível e sólida
+            if isFunctionalPart(obj) then
+                return setProp(obj, "CastShadow", false)
+            end
+            local _, kind = getHeavyStructure(obj)
+            local isDecor = kind == "decor"
+            local floorLike = isFloorLike(obj)
+            -- Chão (placa larga e fina), peça sob você ou já pisada, e
+            -- enfeites (cercas/pedras): podem sumir, mas a colisão fica.
+            local keepSolid = (isDecor and not CONFIG.DecorRemoveCollision)
+                or floorProtected[obj] or floorLike or supportsLocalPlayer(obj)
+            local keepVisible = (keepSolid and CONFIG.KeepStructureFloorsVisible)
+                or (isDecor and floorLike) -- chão dentro de "decor": fica visível
             local a, b = false, false
-            if not (keepSolid and CONFIG.KeepStructureFloorsVisible) then
+            if not keepVisible then
                 a = setProp(obj, "Transparency", 1)
             end
             if not keepSolid then
@@ -1584,6 +1964,9 @@ local function StartAntiLag(license)
         local cls = obj.ClassName
 
         if obj:IsA("BasePart") then
+            if isFunctionalPart(obj) then
+                return setProp(obj, "CastShadow", false)
+            end
             local a = setProp(obj, "Transparency", 1)
             local b = setProp(obj, "CastShadow", false)
             return a or b
@@ -1656,6 +2039,15 @@ local function StartAntiLag(license)
 
         local cls = obj.ClassName
 
+        -- PET-SAFE: procura prova de pet e, se o objeto pertence a um pet
+        -- ou à esteira, não mexe nele nem nos descendentes.
+        if CONFIG.ProtectPets then
+            checkPetEvidence(obj, cls)
+            if isPetProtected(obj) then
+                return false, false
+            end
+        end
+
         -- REGRA 2: interação de coleta nunca é tocada
         if INTERACTION_CLASSES[cls] then
             return false, false
@@ -1720,9 +2112,13 @@ local function StartAntiLag(license)
             changed = freezeEntityObject(obj) or changed
         end
 
-        -- Efeitos, sombras e materiais
+        -- Efeitos, luzes extras, sombras e materiais
         if EFFECT_CLASSES[cls] then
             if CONFIG.DisableParticles then
+                changed = setProp(obj, "Enabled", false) or changed
+            end
+        elseif LIGHT_CLASSES[cls] then
+            if CONFIG.DisableLights then
                 changed = setProp(obj, "Enabled", false) or changed
             end
         elseif obj:IsA("PostEffect") then
@@ -1840,6 +2236,12 @@ local function StartAntiLag(license)
     local immediateBudget = 0
 
     local function hideStreamedNow(obj)
+        if CONFIG.ProtectPets then
+            checkPetEvidence(obj, obj.ClassName)
+            if isPetProtected(obj) then
+                return
+            end
+        end
         if not getHeavyStructure(obj) or isProtected(obj) then
             return
         end
@@ -2331,7 +2733,7 @@ local function StartAntiLag(license)
                     if not enabled or not running then
                         break
                     end
-                    if obj.Parent and not isProtected(obj) then
+                    if obj.Parent and not isProtected(obj) and not isPetProtected(obj) then
                         if obj:IsA("BillboardGui") or obj:IsA("SurfaceGui") then
                             pcall(setProp, obj, "Enabled", false)
                         else
@@ -2427,7 +2829,7 @@ local function StartAntiLag(license)
     end
 
     local gui = create("ScreenGui", {
-        Name = "YerdnaAntiLag74",
+        Name = "YerdnaAntiLag76",
         ResetOnSpawn = false,
         DisplayOrder = 100,
         ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
@@ -2472,7 +2874,7 @@ local function StartAntiLag(license)
         Size = UDim2.new(1, -110, 0, 14),
         Position = UDim2.fromOffset(14, 28),
         BackgroundTransparency = 1,
-        Text = "v7.4  •  Steal a Brainrot",
+        Text = "v7.6 PET-SAFE  •  Steal a Brainrot",
         TextColor3 = C.SubText,
         Font = Enum.Font.Gotham,
         TextSize = 11,
@@ -2970,6 +3372,14 @@ local function StartAntiLag(license)
         purge(floorProtected)
         purge(structureMembers)
         purge(potatoSaved)
+        purge(petCache)
+        purge(petMarked)
+        purge(funcCache)
+        purge(ownerSizeCache)
+        purge(textWatch, function(conn)
+            conn:Disconnect()
+            textWatchCount -= 1
+        end)
 
         -- SurfaceAppearance tirada pelo Massinha cujo pai foi destruído
         local deadDetached = {}
@@ -3095,7 +3505,7 @@ local function StartAntiLag(license)
                     local record = list.keys[license.key]
                     local ok, message = false, "Key removida da lista. Pegue uma nova."
                     if record then
-                        ok, message = evaluateRecord(license.key, record, nowUnix(), getHwid(), "remote")
+                        ok, message = evaluateRecord(license.key, record, nowUnix(), getHwidCandidates(), "remote")
                     end
                     if not ok and running then
                         lockOut(message)
@@ -3131,6 +3541,12 @@ local function StartAntiLag(license)
     gui.Destroying:Connect(function()
         running = false
 
+        for _, conn in pairs(textWatch) do
+            conn:Disconnect()
+        end
+        table.clear(textWatch)
+        textWatchCount = 0
+
         if enabled then
             restore()
         end
@@ -3155,7 +3571,7 @@ local function StartAntiLag(license)
     end)
 
     print("====================================")
-    print(" YERDNA ANTI LAG 7.4")
+    print(" YERDNA ANTI LAG 7.6 PET-SAFE")
     print(" STEAL A BRAINROT EDITION")
     print(" KEY VALIDADA - ANTI-LAG INICIADO")
     print("====================================")
@@ -3171,6 +3587,7 @@ RunKeySystem = function(reason)
     for _, name in ipairs({
         "YerdnaKeySystem", "YerdnaAntiLag60", "YerdnaAntiLag61",
         "YerdnaAntiLag62", "YerdnaAntiLag63", "YerdnaAntiLag70", "YerdnaAntiLag71", "YerdnaAntiLag72", "YerdnaAntiLag73", "YerdnaAntiLag74",
+        "YerdnaAntiLag75", "YerdnaAntiLag75Free", "YerdnaAntiLag76",
     }) do
         local previous = KeyPlayerGui:FindFirstChild(name)
         if previous then
@@ -3234,8 +3651,8 @@ RunKeySystem = function(reason)
     })
 
     local window = make("Frame", {
-        Size = UDim2.fromOffset(340, 330),
-        Position = UDim2.new(0.5, -170, 0.5, -165),
+        Size = UDim2.fromOffset(340, 340),
+        Position = UDim2.new(0.5, -170, 0.5, -170),
         BackgroundColor3 = K.Bg,
         BorderSizePixel = 0,
         Active = true,
@@ -3268,7 +3685,7 @@ RunKeySystem = function(reason)
         Size = UDim2.new(1, -60, 0, 14),
         Position = UDim2.fromOffset(14, 28),
         BackgroundTransparency = 1,
-        Text = "Sistema de Key  •  v7.4",
+        Text = "Sistema de Key  •  v7.6",
         TextColor3 = K.SubText,
         Font = Enum.Font.Gotham,
         TextSize = 11,
@@ -3338,11 +3755,28 @@ RunKeySystem = function(reason)
         keyBoxStroke.Color = K.Accent
     end)
 
+    -- HWID deste aparelho, sempre visível. É uma caixa de texto só-leitura:
+    -- dá para selecionar e copiar à mão se o executor não tiver clipboard.
+    local hwidInfo = make("TextBox", {
+        Size = UDim2.new(1, -28, 0, 16),
+        Position = UDim2.fromOffset(14, 128),
+        BackgroundTransparency = 1,
+        Text = "Seu HWID: lendo...",
+        TextColor3 = K.SubText,
+        Font = Enum.Font.Code,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        ClearTextOnFocus = false,
+        TextEditable = false,
+        Parent = window,
+    })
+
     -- Status
     -- Duas linhas com quebra: o motivo do erro aparece inteiro.
     local statusLabel = make("TextLabel", {
         Size = UDim2.new(1, -28, 0, 32),
-        Position = UDim2.fromOffset(14, 130),
+        Position = UDim2.fromOffset(14, 148),
         BackgroundTransparency = 1,
         Text = "● Aguardando key",
         TextColor3 = K.SubText,
@@ -3357,7 +3791,7 @@ RunKeySystem = function(reason)
     -- Verificar
     local verifyButton = make("TextButton", {
         Size = UDim2.new(1, -28, 0, 42),
-        Position = UDim2.fromOffset(14, 176),
+        Position = UDim2.fromOffset(14, 186),
         BackgroundColor3 = K.Accent,
         Text = "VERIFICAR KEY",
         TextColor3 = Color3.new(1, 1, 1),
@@ -3372,7 +3806,7 @@ RunKeySystem = function(reason)
     -- Copiar link / Resetar key salva
     local copyButton = make("TextButton", {
         Size = UDim2.new(0.5, -19, 0, 36),
-        Position = UDim2.fromOffset(14, 230),
+        Position = UDim2.fromOffset(14, 240),
         BackgroundColor3 = K.Card,
         Text = "COPIAR LINK DA KEY",
         TextColor3 = K.Text,
@@ -3387,7 +3821,7 @@ RunKeySystem = function(reason)
 
     local resetButton = make("TextButton", {
         Size = UDim2.new(0.5, -19, 0, 36),
-        Position = UDim2.new(0.5, 5, 0, 230),
+        Position = UDim2.new(0.5, 5, 0, 240),
         BackgroundColor3 = K.Card,
         Text = "RESETAR KEY SALVA",
         TextColor3 = K.SubText,
@@ -3403,7 +3837,7 @@ RunKeySystem = function(reason)
     -- Copiar HWID (o cliente manda para o vendedor prender a key)
     local hwidButton = make("TextButton", {
         Size = UDim2.new(1, -28, 0, 36),
-        Position = UDim2.fromOffset(14, 276),
+        Position = UDim2.fromOffset(14, 286),
         BackgroundColor3 = K.Card,
         Text = "COPIAR MEU HWID",
         TextColor3 = K.SubText,
@@ -3460,10 +3894,24 @@ RunKeySystem = function(reason)
 
     -- Lógica
     local busy = false
+    local attemptToken = 0 -- cada validação tem um número; reset/nova tentativa invalida a anterior
 
     local function setStatus(text, color)
         statusLabel.Text = "● " .. text
         statusLabel.TextColor3 = color or K.SubText
+    end
+
+    -- HWID lido NA HORA (nunca do arquivo salvo)
+    local function refreshHwidInfo()
+        local hwid = getHwid()
+        hwidInfo.Text = "Seu HWID: " .. (hwid or "não informado por este executor")
+        return hwid
+    end
+    refreshHwidInfo()
+
+    local function resetVerifyButton()
+        verifyButton.Text = "VERIFICAR KEY"
+        verifyButton.BackgroundColor3 = K.Accent
     end
 
     local function attempt(key, saved, isAutoLogin)
@@ -3471,14 +3919,18 @@ RunKeySystem = function(reason)
             return
         end
         busy = true
+        attemptToken += 1
+        local myToken = attemptToken
+        refreshHwidInfo()
         verifyButton.Text = "VALIDANDO..."
         verifyButton.BackgroundColor3 = K.Card
-        setStatus(isAutoLogin and "Validando key salva..." or "Validando...", K.Yellow)
+        setStatus(isAutoLogin and "Validando key salva na lista atual..." or "Consultando a lista atual...", K.Yellow)
 
         task.spawn(function()
+            -- Sempre consulta a lista remota de novo (URL nova a cada vez).
             local ok, message, shouldSave, networkFail, license = validateKey(key, saved)
-            if not keyGui.Parent then
-                return -- janela fechada durante a validação
+            if not keyGui.Parent or myToken ~= attemptToken then
+                return -- janela fechada ou key resetada durante a validação
             end
 
             if ok then
@@ -3507,21 +3959,23 @@ RunKeySystem = function(reason)
                 return
             end
 
-            -- Falhou
+            -- Falhou: mostra o MOTIVO REAL (inclusive no login automático).
+            -- A key fica na caixa para tentar de novo depois que o
+            -- vendedor corrigir a lista.
             if isAutoLogin and not networkFail then
-                KeyStorage.clear() -- key salva não vale mais
-                keyBox.Text = ""
-                message = "Key salva inválida ou expirada. Pegue uma nova."
+                KeyStorage.clear() -- a key salva não passou na lista atual
+                message = "Key salva recusada: " .. message
             end
             setStatus(message, K.Red)
             keyBoxStroke.Color = K.Red
-            verifyButton.Text = "VERIFICAR KEY"
-            verifyButton.BackgroundColor3 = K.Accent
+            resetVerifyButton()
             busy = false
         end)
     end
 
     verifyButton.Activated:Connect(function()
+        -- saved só serve de reserva se o banco de keys estiver fora do ar;
+        -- a validação sempre tenta a lista remota primeiro.
         attempt(keyBox.Text, KeyStorage.load(), false)
     end)
 
@@ -3552,22 +4006,32 @@ RunKeySystem = function(reason)
         end)
     end)
 
+    -- Apaga o SaveFile e limpa o estado em memória NA HORA (cancela até
+    -- uma validação em andamento). Não precisa reiniciar o jogo.
     resetButton.Activated:Connect(function()
-        if busy then
+        attemptToken += 1 -- resultado de validação em andamento será ignorado
+        busy = false
+        keyBox.Text = ""
+        keyBoxStroke.Color = K.Stroke
+        resetVerifyButton()
+        refreshHwidInfo()
+
+        if not KeyStorage.available() then
+            setStatus("Seu executor não salva arquivos: nada salvo para apagar.", K.Yellow)
             return
         end
-        if KeyStorage.clear() then
-            setStatus("Key salva removida.", K.SubText)
+        KeyStorage.clear()
+        if KeyStorage.load() == nil then
+            setStatus("Key salva apagada. Cole uma key e clique em VERIFICAR KEY.", K.Green)
         else
-            setStatus("Seu executor não salva arquivos.", K.Yellow)
+            setStatus("Não foi possível apagar " .. KEY_CONFIG.SaveFile .. " (permissão do executor).", K.Red)
         end
-        keyBox.Text = ""
     end)
 
     hwidButton.Activated:Connect(function()
-        local hwid = getHwid()
+        local hwid = refreshHwidInfo()
         if not hwid then
-            setStatus("Este executor não informa HWID.", K.Yellow)
+            setStatus("Este executor não informa HWID: peça uma key com HWID *.", K.Yellow)
             return
         end
         if copyToClipboard(hwid) then
@@ -3575,10 +4039,11 @@ RunKeySystem = function(reason)
             hwidButton.TextColor3 = K.Green
             setStatus("HWID copiado. Envie ao vendedor.", K.Green)
         else
-            keyBox.Text = hwid
-            hwidButton.Text = "HWID NA CAIXA"
+            -- Não coloca na caixa da key (evita verificar o HWID como key):
+            -- a linha "Seu HWID" é selecionável para copiar à mão.
+            hwidButton.Text = "SEM CLIPBOARD"
             hwidButton.TextColor3 = K.Yellow
-            setStatus("Sem clipboard: copie o HWID da caixa.", K.Yellow)
+            setStatus("Sem clipboard: toque na linha \"Seu HWID\" e copie à mão.", K.Yellow)
         end
         task.delay(2.5, function()
             if hwidButton.Parent then
@@ -3611,5 +4076,3 @@ RunKeySystem = function(reason)
 end
 
 RunKeySystem()
-
-  
