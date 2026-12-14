@@ -1,5 +1,5 @@
 --========================================================
--- YERDNA ANTI LAG 7.7 FPS EXTREMO
+-- YERDNA ANTI LAG 7.8 FPS EXTREMO
 -- STEAL A BRAINROT EDITION + SISTEMA DE KEY
 -- Otimizador LOCAL (client-side / LocalScript)
 --
@@ -108,6 +108,21 @@
 --    sombras, terreno e materiais (SmoothPlastic) — em lotes.
 --  • Status do painel mostra quantos pets da esteira estão ocultos.
 --  • Key já conectada: RemoteKeysURL do GitHub e Debug = false.
+--
+-- 7.8 — PET NA MÃO SEMPRE VISÍVEL (seu e do inimigo):
+--  • Pet que entra no personagem/mochila, é soldado a alguém (inclusive
+--    solda cujo alvo é definido depois), está grudado/perto de um
+--    personagem ou tem prompt ativado volta 100% ao original: todas as
+--    peças, decals, GUIs, efeitos, luzes, material/textura,
+--    SurfaceAppearance e animações (cópia própria dos valores originais,
+--    então mesmo sem registro principal ele volta a aparecer; peças que
+--    já eram invisíveis no jogo continuam invisíveis).
+--  • Na mão: Anchored = false e Massless = true só nas peças do pet;
+--    CanCollide = false só no SEU pet. Corpo, Humanoid, HumanoidRootPart,
+--    Animator, Animate e Tools dos jogadores nunca são desativados.
+--  • Pet liberado nunca é re-ocultado pela fila, pelo streaming, pela
+--    reaplicação periódica nem pelo Massinha enquanto estiver na mão,
+--    soldado ou perto de alguém (checado antes de cada ocultação).
 --
 -- Atalho no PC: RightShift mostra/esconde o painel.
 --========================================================
@@ -934,7 +949,7 @@ local function StartAntiLag(license)
     local PlayerGui = Player:WaitForChild("PlayerGui")
 
     -- Fecha versões anteriores (o Destroying delas restaura tudo).
-    for _, name in ipairs({ "YerdnaAntiLag60", "YerdnaAntiLag61", "YerdnaAntiLag62", "YerdnaAntiLag63", "YerdnaAntiLag70", "YerdnaAntiLag71", "YerdnaAntiLag72", "YerdnaAntiLag73", "YerdnaAntiLag74", "YerdnaAntiLag75", "YerdnaAntiLag76", "YerdnaAntiLag77" }) do
+    for _, name in ipairs({ "YerdnaAntiLag60", "YerdnaAntiLag61", "YerdnaAntiLag62", "YerdnaAntiLag63", "YerdnaAntiLag70", "YerdnaAntiLag71", "YerdnaAntiLag72", "YerdnaAntiLag73", "YerdnaAntiLag74", "YerdnaAntiLag75", "YerdnaAntiLag76", "YerdnaAntiLag77", "YerdnaAntiLag78" }) do
         local previous = PlayerGui:FindFirstChild(name)
         if previous then
             previous:Destroy()
@@ -961,8 +976,9 @@ local function StartAntiLag(license)
         HideConveyorPets = true,  -- esconde pets dentro de ConveyorZoneKeywords
         HideLoosePets    = true,  -- esconde também pets ANIMADOS fora de qualquer base
                                   -- (andando da esteira até a base de quem comprou)
-        ShowConveyorPetOnPrompt = false, -- true = pet da esteira reaparece quando o
-                                         -- prompt de compra dele aparece para você
+        ReleasePetOnPrompt = true, -- prompt do pet aparecer/segurar/ativar → pet original
+        CarryNearRadius    = 7,    -- studs: pet a esta distância do HumanoidRootPart de
+                                   -- QUALQUER jogador fica liberado (na mão/roubando)
         ProtectBasePets  = true,  -- pets dentro de BaseZoneKeywords: intocados
         ConveyorEnforceInterval = 0.5, -- s entre reaplicações nos pets da esteira
         -- Zona = Model/Folder ancestral com uma destas palavras no nome
@@ -1118,6 +1134,13 @@ local function StartAntiLag(license)
     local interactionCache = setmetatable({}, WEAK) -- [container] = tem prompt/clique/botão?
     local floorProtected   = setmetatable({}, WEAK) -- [part] = true (chão pisado, nunca sem colisão)
     local structureMembers = setmetatable({}, WEAK) -- [inst] = true (reaplicação periódica)
+    local conveyorMembers  = setmetatable({}, WEAK) -- [inst] = true (peças de pets da esteira ocultas)
+    local conveyorHidden   = setmetatable({}, WEAK) -- [raiz do pet] = true (pet da esteira oculto)
+    -- 7.8: cópia própria dos valores ORIGINAIS de tudo o que foi escondido
+    -- num pet (independente de saved/potatoSaved): garante a volta total.
+    local petOriginal      = setmetatable({}, WEAK) -- [inst] = { propriedade = original }
+    local heldCache        = setmetatable({}, WEAK) -- [raiz] = { os.clock(), liberado? }
+    local pendingCarry     = setmetatable({}, WEAK) -- [container] = true (restauração agendada)
 
     -- Modo Massinha: loja própria de valores originais, para ligar/desligar
     -- independente da Otimização Extrema. Quando os dois mexem na mesma
@@ -1375,8 +1398,9 @@ local function StartAntiLag(license)
         return nil
     end
 
-    -- Definida mais abaixo (seção ESTRUTURAS PESADAS).
+    -- Definidas mais abaixo (seções ESTRUTURAS PESADAS e PETS).
     local getHeavyStructure
+    local petInfo
 
     local function isProtected(obj)
         if getCharacterOf(obj) then
@@ -1463,21 +1487,64 @@ local function StartAntiLag(license)
         end
     end
 
+    -- 7.8: confere com a cópia própria (petOriginal) e devolve o que ainda
+    -- estiver diferente do original (Transparency, Enabled, ...). Peça que
+    -- já era invisível no jogo não tem registro aqui e continua como está.
+    local function ensureOriginal(d)
+        local orig = petOriginal[d]
+        if orig then
+            for prop, value in pairs(orig) do
+                local ok, current = pcall(getP, d, prop)
+                if ok and current ~= value then
+                    pcall(setP, d, prop, value)
+                end
+            end
+            petOriginal[d] = nil
+        end
+        conveyorMembers[d] = nil
+    end
+
+    -- Restauração COMPLETA de um pet e de todos os descendentes: Extrema,
+    -- Massinha (material, textura, SurfaceAppearance), efeitos, GUIs,
+    -- luzes, Highlight e animações (o bloqueio do Animator é desligado).
+    local function restorePetFully(root)
+        conveyorHidden[root] = nil
+        heldCache[root] = nil
+        restoreOne(root)
+        ensureOriginal(root)
+        for _, d in ipairs(root:GetDescendants()) do
+            restoreOne(d)
+            ensureOriginal(d)
+        end
+    end
+
     local function releaseModel(model)
-        restoreSubtree(model)
+        restorePetFully(model)
+    end
+
+    -- Peça do CORPO de algum jogador? (nunca recebe ajuste de carregar)
+    local function isAnyBodyPart(part)
+        local char = getCharacterOf(part)
+        return char ~= nil and isBodyPart(part, char)
     end
 
     -- Marca o modelo como "liberado" (perto/na mão de alguém) e solta ele.
     -- carry = true → aplica também o ajuste de carregar (ver makeCarrySafePart).
     local function markCarried(model, carry, isLocal)
+        if Players:GetPlayerFromCharacter(model) then
+            return -- nunca um personagem inteiro
+        end
         local firstTime = carriedModels[model] == nil
         carriedModels[model] = os.clock()
-        if firstTime then
+        if firstTime or conveyorHidden[model] then
             releaseModel(model)
         end
         if carry then
+            if model:IsA("BasePart") and not isAnyBodyPart(model) then
+                makeCarrySafePart(model, isLocal)
+            end
             for _, d in ipairs(model:GetDescendants()) do
-                if d:IsA("BasePart") then
+                if d:IsA("BasePart") and not isAnyBodyPart(d) then
                     makeCarrySafePart(d, isLocal)
                 end
             end
@@ -1501,6 +1568,12 @@ local function StartAntiLag(license)
     -- Libera o brainrot dono de uma peça (se houver).
     local function releaseOwner(part, carry, isLocal)
         local model = getEntity(part) or getCarried(part)
+        if not model and petInfo then
+            local _, root = petInfo(part)
+            if root and not Players:GetPlayerFromCharacter(root) then
+                model = root
+            end
+        end
         if model then
             markCarried(model, carry, isLocal)
         elseif carry then
@@ -1509,6 +1582,88 @@ local function StartAntiLag(license)
                 makeCarrySafePart(part, isLocal)
             end
         end
+    end
+
+    --========================================================
+    -- 7.8: PET NA MÃO / SOLDADO / PERTO DE ALGUÉM?
+    -- Checado ANTES de cada ocultação (fila, streaming, reaplicação).
+    -- Custo: 1 leitura de AssemblyRootPart + 1 distância por jogador,
+    -- com cache de 0.25 s por pet.
+    --========================================================
+    local function firstPartOf(root)
+        if root:IsA("BasePart") then
+            return root
+        end
+        local part = samplePart[root]
+        if part and part.Parent and part:IsDescendantOf(root) then
+            return part
+        end
+        part = root:FindFirstChildWhichIsA("BasePart", true)
+        samplePart[root] = part
+        return part
+    end
+
+    -- Personagem ao qual o pet está preso (solda/Motor6D/RigidConstraint).
+    local function attachedCharacterOf(root)
+        local part = firstPartOf(root)
+        if not part then
+            return nil
+        end
+        local ok, assemblyRoot = pcall(getP, part, "AssemblyRootPart")
+        if ok and assemblyRoot then
+            return getCharacterOf(assemblyRoot)
+        end
+        return nil
+    end
+
+    -- Personagem a até CarryNearRadius studs do pet.
+    local function nearCharacterOf(root)
+        local part = firstPartOf(root)
+        if not part then
+            return nil
+        end
+        local pos = part.Position
+        local radius = CONFIG.CarryNearRadius
+        for char in pairs(characters) do
+            if char.Parent then
+                local hrp = char:FindFirstChild("HumanoidRootPart")
+                if hrp and (hrp.Position - pos).Magnitude <= radius then
+                    return char
+                end
+            end
+        end
+        return nil
+    end
+
+    -- true = pet está com alguém: é liberado (original) e NÃO pode sumir.
+    local function checkPetHeld(root)
+        if not root or Players:GetPlayerFromCharacter(root) then
+            return false
+        end
+        if carriedModels[root] then
+            return true
+        end
+        local now = os.clock()
+        local cached = heldCache[root]
+        if cached and now - cached[1] < 0.25 then
+            return cached[2]
+        end
+
+        local char = getCharacterOf(root)
+        local attached = char ~= nil
+        if not char then
+            char = attachedCharacterOf(root)
+            attached = char ~= nil
+        end
+        if not char then
+            char = nearCharacterOf(root)
+        end
+        local held = char ~= nil
+        if held then
+            markCarried(root, attached, char == Player.Character)
+        end
+        heldCache[root] = { now, held }
+        return held
     end
 
     local function registerEntity(model, rescan)
@@ -1667,8 +1822,6 @@ local function StartAntiLag(license)
     local textWatch      = setmetatable({}, WEAK) -- [TextLabel] = conexão
     local textWatchCount = 0
     local zoneCache       = setmetatable({}, WEAK) -- [inst] = "conveyor"/"base"/false (pelo nome)
-    local conveyorMembers = setmetatable({}, WEAK) -- [inst] = true (peças de pets da esteira ocultas)
-    local conveyorHidden  = setmetatable({}, WEAK) -- [raiz do pet] = true (pet da esteira oculto)
 
     local function nameIsPet(name)
         return tokensContain(tokenize(name), CONFIG.PetKeywords)
@@ -1726,7 +1879,7 @@ local function StartAntiLag(license)
         return nil, nil
     end
 
-    local function petInfo(obj)
+    petInfo = function(obj)
         local root = nil
         local a = obj
         while a and a ~= Workspace do
@@ -1770,8 +1923,7 @@ local function StartAntiLag(license)
 
     -- Devolve ao original um pet da esteira que virou pet de base/na mão.
     local function releaseConveyorPet(root)
-        conveyorHidden[root] = nil
-        restoreSubtree(root)
+        restorePetFully(root)
     end
 
     local function containsHint(text, hints)
@@ -1826,10 +1978,12 @@ local function StartAntiLag(license)
             conveyorHidden[owner] = nil
             if petInfo(owner) ~= "conveyor" then
                 restoreOne(owner)
+                ensureOriginal(owner)
             end
             for _, d in ipairs(owner:GetDescendants()) do
                 if petInfo(d) ~= "conveyor" then
                     restoreOne(d)
+                    ensureOriginal(d)
                 end
             end
         end
@@ -2183,8 +2337,33 @@ local function StartAntiLag(license)
 
     -- Esconde UM objeto de um pet da esteira (idempotente e reversível).
     -- Colisão, ancoragem, scripts, Humanoid e ProximityPrompt: intocados.
+    -- Muda uma propriedade de pet guardando o original na cópia própria.
+    -- Se já estava no valor (ex.: peça invisível de fábrica), não registra:
+    -- na restauração ela continua como o jogo deixou.
+    local function hidePetProp(obj, prop, value)
+        local ok, current = pcall(getP, obj, prop)
+        if not ok then
+            return false
+        end
+        if current ~= value then
+            local orig = petOriginal[obj]
+            if not orig then
+                orig = {}
+                petOriginal[obj] = orig
+            end
+            if orig[prop] == nil then
+                orig[prop] = current
+            end
+        end
+        return setProp(obj, prop, value)
+    end
+
     local function hideConveyorPetObject(obj, root)
-        if getCharacterOf(obj) then
+        if getCharacterOf(obj) or getCarried(obj) then
+            return false
+        end
+        -- Na mão, soldado ou perto de alguém: libera em vez de esconder
+        if root and checkPetHeld(root) then
             return false
         end
         conveyorMembers[obj] = true
@@ -2200,28 +2379,28 @@ local function StartAntiLag(license)
             if cls == "Terrain" then
                 return false
             end
-            local a = setProp(obj, "Transparency", 1)
-            local b = setProp(obj, "CastShadow", false)
+            local a = hidePetProp(obj, "Transparency", 1)
+            local b = hidePetProp(obj, "CastShadow", false)
             return a or b
         elseif cls == "Decal" or cls == "Texture" then
-            return setProp(obj, "Transparency", 1)
+            return hidePetProp(obj, "Transparency", 1)
         elseif cls == "SurfaceGui" or cls == "BillboardGui" then
-            return setProp(obj, "Enabled", false)
+            return hidePetProp(obj, "Enabled", false)
         elseif EFFECT_CLASSES[cls] then
-            local changed = setProp(obj, "Enabled", false)
+            local changed = hidePetProp(obj, "Enabled", false)
             if cls == "ParticleEmitter" or cls == "Trail" then
                 pcall(obj.Clear, obj)
             end
             return changed
         elseif LIGHT_CLASSES[cls] or cls == "Highlight" then
-            return setProp(obj, "Enabled", false)
+            return hidePetProp(obj, "Enabled", false)
         elseif obj:IsA("GuiBase3d") then
-            return setProp(obj, "Visible", false)
+            return hidePetProp(obj, "Visible", false)
         elseif cls == "Animator" then
             return blockAnimator(obj)
         elseif cls == "Humanoid" then
             -- nome flutuante do Humanoid (aparece mesmo com a peça invisível)
-            return setProp(obj, "DisplayDistanceType", Enum.HumanoidDisplayDistanceType.None)
+            return hidePetProp(obj, "DisplayDistanceType", Enum.HumanoidDisplayDistanceType.None)
         end
         return false
     end
@@ -2510,6 +2689,7 @@ local function StartAntiLag(license)
         if JOINT_CLASSES[obj.ClassName] then
             task.defer(checkJoint, obj)          -- propriedades já definidas no próximo ciclo
             task.delay(0.1, checkJoint, obj)     -- segunda checagem barata
+            task.delay(0.5, checkJoint, obj)     -- alvo da solda definido depois
         end
         if not (enabled or potatoOn) then
             return
@@ -2537,6 +2717,13 @@ local function StartAntiLag(license)
     local function entitiesForPrompt(prompt)
         local found = {}
 
+        -- 7.8: o pet dono do prompt (esteira, base ou roubo)
+        local _, petRoot = petInfo(prompt)
+        if petRoot and not Players:GetPlayerFromCharacter(petRoot) then
+            found[1] = petRoot
+            return found
+        end
+
         local direct = getEntity(prompt) or getCarried(prompt)
         if direct then
             found[1] = direct
@@ -2550,7 +2737,7 @@ local function StartAntiLag(license)
                 break
             end
             for _, child in ipairs(a:GetChildren()) do
-                if entityCache[child] or carriedModels[child] then
+                if entityCache[child] or carriedModels[child] or conveyorHidden[child] then
                     found[#found + 1] = child
                 end
             end
@@ -2564,8 +2751,8 @@ local function StartAntiLag(license)
     end
 
     local function onPromptActivity(prompt)
-        if not CONFIG.ShowConveyorPetOnPrompt then
-            return -- pets da esteira continuam ocultos (o prompt funciona igual)
+        if not CONFIG.ReleasePetOnPrompt then
+            return
         end
         local models = entitiesForPrompt(prompt)
         if #models > 0 then
@@ -2593,8 +2780,12 @@ local function StartAntiLag(license)
     --    personagem nunca são tocados (isBodyPart filtra o corpo).
     --========================================================
     local function makeContainerCarrySafe(container, char, isLocal)
-        restoreSubtree(container)
-        carriedModels[container] = nil
+        -- Restauração COMPLETA e marca como liberado (se ele sair do
+        -- personagem soldado/na mão, continua protegido pelo CarryGrace).
+        restorePetFully(container)
+        if not Players:GetPlayerFromCharacter(container) then
+            carriedModels[container] = os.clock()
+        end
 
         if container:IsA("BasePart") and not isBodyPart(container, char) then
             makeCarrySafePart(container, isLocal)
@@ -2636,14 +2827,36 @@ local function StartAntiLag(license)
             end
         end))
 
-        -- Peça que não é corpo chegando depois (streaming): corrige só ela
+        -- Qualquer coisa que não é corpo chegando depois (pet montado aos
+        -- poucos, streaming, decal/billboard/efeito novo): volta ao original
+        -- na hora; o container inteiro (Tool/pet) é restaurado no próximo ciclo.
         table.insert(list, char.DescendantAdded:Connect(function(d)
+            local top = d
+            while top.Parent and top.Parent ~= char do
+                top = top.Parent
+            end
+            if top.Parent ~= char then
+                return
+            end
+            if top:IsA("Accessory") or top:IsA("Humanoid") or top:IsA("LuaSourceContainer") then
+                return -- corpo/roupas/Animate: nunca mexe
+            end
+            if top:IsA("BasePart") and isBodyPart(top, char) then
+                return
+            end
+            restoreOne(d)
+            ensureOriginal(d)
             if d:IsA("BasePart") and not isBodyPart(d, char) then
-                local store = saved[d]
-                if store then
-                    restoreSubtree(d)
-                end
                 makeCarrySafePart(d, isLocal)
+            end
+            if (top:IsA("Tool") or top:IsA("Model")) and not pendingCarry[top] then
+                pendingCarry[top] = true
+                task.defer(function()
+                    pendingCarry[top] = nil
+                    if top.Parent == char then
+                        makeContainerCarrySafe(top, char, isLocal)
+                    end
+                end)
             end
         end))
     end
@@ -2799,7 +3012,7 @@ local function StartAntiLag(license)
             for model, lastSeen in pairs(carriedModels) do
                 if model.Parent == nil then
                     carriedModels[model] = nil
-                elseif isAttachedToCharacter(model) then
+                elseif isAttachedToCharacter(model) or nearCharacterOf(model) then
                     carriedModels[model] = now
                 elseif now - lastSeen > CONFIG.CarryGrace then
                     -- Solto e longe: volta a ser congelado (pela fila, em lotes)
@@ -2876,6 +3089,8 @@ local function StartAntiLag(license)
         table.clear(conveyorMembers)
         table.clear(conveyorHidden)
         table.clear(zoneCache)
+        table.clear(petOriginal)
+        table.clear(heldCache)
         table.clear(carriedModels)
         table.clear(shownPrompts)
         structureCount = 0
@@ -3033,6 +3248,7 @@ local function StartAntiLag(license)
                     if obj.Parent == nil then
                         conveyorMembers[obj] = nil
                     elseif not isProtected(obj) then
+                        -- hideConveyorPetObject checa mão/solda/perto antes
                         local okInfo, kind, root = pcall(petInfo, obj)
                         if okInfo and kind == "conveyor" then
                             pcall(hideConveyorPetObject, obj, root)
@@ -3145,7 +3361,7 @@ local function StartAntiLag(license)
     end
 
     local gui = create("ScreenGui", {
-        Name = "YerdnaAntiLag77",
+        Name = "YerdnaAntiLag78",
         ResetOnSpawn = false,
         DisplayOrder = 100,
         ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
@@ -3190,7 +3406,7 @@ local function StartAntiLag(license)
         Size = UDim2.new(1, -110, 0, 14),
         Position = UDim2.fromOffset(14, 28),
         BackgroundTransparency = 1,
-        Text = "v7.7 FPS EXTREMO  •  Steal a Brainrot",
+        Text = "v7.8 FPS EXTREMO  •  Steal a Brainrot",
         TextColor3 = C.SubText,
         Font = Enum.Font.Gotham,
         TextSize = 11,
@@ -3695,6 +3911,8 @@ local function StartAntiLag(license)
         purge(zoneCache)
         purge(conveyorMembers)
         purge(conveyorHidden)
+        purge(petOriginal)
+        purge(heldCache)
         purge(textWatch, function(conn)
             conn:Disconnect()
             textWatchCount -= 1
@@ -3891,7 +4109,7 @@ local function StartAntiLag(license)
     end)
 
     print("====================================")
-    print(" YERDNA ANTI LAG 7.7 FPS EXTREMO")
+    print(" YERDNA ANTI LAG 7.8 FPS EXTREMO")
     print(" STEAL A BRAINROT EDITION")
     print(" KEY VALIDADA - ANTI-LAG INICIADO")
     print("====================================")
@@ -3907,7 +4125,7 @@ RunKeySystem = function(reason)
     for _, name in ipairs({
         "YerdnaKeySystem", "YerdnaAntiLag60", "YerdnaAntiLag61",
         "YerdnaAntiLag62", "YerdnaAntiLag63", "YerdnaAntiLag70", "YerdnaAntiLag71", "YerdnaAntiLag72", "YerdnaAntiLag73", "YerdnaAntiLag74",
-        "YerdnaAntiLag75", "YerdnaAntiLag75Free", "YerdnaAntiLag76", "YerdnaAntiLag77",
+        "YerdnaAntiLag75", "YerdnaAntiLag75Free", "YerdnaAntiLag76", "YerdnaAntiLag77", "YerdnaAntiLag78",
     }) do
         local previous = KeyPlayerGui:FindFirstChild(name)
         if previous then
@@ -4005,7 +4223,7 @@ RunKeySystem = function(reason)
         Size = UDim2.new(1, -60, 0, 14),
         Position = UDim2.fromOffset(14, 28),
         BackgroundTransparency = 1,
-        Text = "Sistema de Key  •  v7.7",
+        Text = "Sistema de Key  •  v7.8",
         TextColor3 = K.SubText,
         Font = Enum.Font.Gotham,
         TextSize = 11,
