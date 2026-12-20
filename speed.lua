@@ -3,6 +3,10 @@
 --     Speed Boost com GUI vermelha e preta (tema de aranha)
 --
 --  • Q (configurável): liga/desliga o Speed Boost.
+--  • Velocidade ajustável na janela: caixa numérica + botões − e +
+--    (limite seguro 16–100), aplicada na hora, mesmo com o boost ligado.
+--  • Botão "Tecla": clique e aperte a nova tecla (ou o botão do meio
+--    do mouse) para trocar o atalho do Speed Boost. Esc cancela.
 --  • P: a interface INTEIRA some da tela (sem aba nem ícone) e
 --    volta ao apertar P de novo, no mesmo lugar.
 --  • Botão "–" (útil no celular): minimiza para a aba 🕷️ SPEED.
@@ -21,7 +25,10 @@ local playerGui = player:WaitForChild("PlayerGui")
 
 local GUI_NAME = "yerdnaSPEED" -- nome único da GUI (anti-duplicata)
 
-local SPEED = 23.4
+local SPEED = 23.4      -- velocidade inicial
+local MIN_SPEED = 16    -- limite mínimo aceito na caixa/botões
+local MAX_SPEED = 100   -- limite máximo aceito na caixa/botões
+local SPEED_STEP = 1    -- quanto os botões − e + mudam por clique
 
 -- Atalho do Speed Boost. Pode ser uma TECLA (Enum.KeyCode.X) ou um
 -- botão do mouse (Enum.UserInputType.MouseButton3 = botão do meio).
@@ -97,7 +104,16 @@ local PADDING = 8
 local BUTTON_HEIGHT = 45
 local SPEED_LABEL_HEIGHT = 20
 local FOOTER_HEIGHT = 18
-local GUI_INNER_HEIGHT = TITLE_HEIGHT + PADDING * 4 + SPEED_LABEL_HEIGHT + BUTTON_HEIGHT + FOOTER_HEIGHT
+local ROW_HEIGHT = 28 -- linha da velocidade e linha da tecla
+
+-- Posição vertical de cada linha da janela
+local Y_SPEED_LABEL = TITLE_HEIGHT + PADDING
+local Y_SPEED_ROW   = Y_SPEED_LABEL + SPEED_LABEL_HEIGHT + PADDING
+local Y_TOGGLE_BTN  = Y_SPEED_ROW + ROW_HEIGHT + PADDING
+local Y_KEY_ROW     = Y_TOGGLE_BTN + BUTTON_HEIGHT + PADDING
+local Y_FOOTER      = Y_KEY_ROW + ROW_HEIGHT + PADDING
+
+local GUI_INNER_HEIGHT = Y_FOOTER + FOOTER_HEIGHT + PADDING
 local GUI_OUTER_HEIGHT = GUI_INNER_HEIGHT + 6
 
 local mainGuiFrame = Instance.new("Frame")
@@ -219,7 +235,7 @@ hideStroke.Parent = hideBtn
 
 local speedLabel = Instance.new("TextLabel")
 speedLabel.Size = UDim2.new(1, -PADDING * 2 - 24, 0, SPEED_LABEL_HEIGHT)
-speedLabel.Position = UDim2.new(0, PADDING, 0, TITLE_HEIGHT + PADDING)
+speedLabel.Position = UDim2.new(0, PADDING, 0, Y_SPEED_LABEL)
 speedLabel.Text = "Speed Value: " .. tostring(SPEED)
 speedLabel.Font = Enum.Font.GothamBold
 speedLabel.TextSize = 14
@@ -233,7 +249,7 @@ speedLabel.Parent = innerFrame
 
 local speedBtn = Instance.new("TextButton")
 speedBtn.Size = UDim2.new(1, -PADDING * 2, 0, BUTTON_HEIGHT)
-speedBtn.Position = UDim2.new(0, PADDING, 0, TITLE_HEIGHT + PADDING * 2 + SPEED_LABEL_HEIGHT)
+speedBtn.Position = UDim2.new(0, PADDING, 0, Y_TOGGLE_BTN)
 speedBtn.BackgroundColor3 = THEME.Card
 speedBtn.AutoButtonColor = false
 speedBtn.Text = ""
@@ -271,7 +287,7 @@ speedText.Parent = speedBtn
 
 local footer = Instance.new("TextLabel")
 footer.Size = UDim2.new(1, -PADDING * 2, 0, FOOTER_HEIGHT)
-footer.Position = UDim2.new(0, PADDING, 0, TITLE_HEIGHT + PADDING * 3 + SPEED_LABEL_HEIGHT + BUTTON_HEIGHT)
+footer.Position = UDim2.new(0, PADDING, 0, Y_FOOTER)
 footer.BackgroundTransparency = 1
 footer.Text = "🕸️ yerdnaSPEED • " .. bindName(TOGGLE_GUI) .. ": ocultar/mostrar"
 footer.TextColor3 = THEME.Accent
@@ -280,6 +296,98 @@ footer.TextSize = 12
 footer.TextXAlignment = Enum.TextXAlignment.Left
 footer.ZIndex = 2
 footer.Parent = innerFrame
+
+--=================== CONTROLE DE VELOCIDADE =====================--
+-- [ − ] [ 23.4 ] [ + ]          16 – 100
+
+local function smallButton(text, position, size)
+	local b = Instance.new("TextButton")
+	b.Size = size
+	b.Position = position
+	b.Text = text
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 16
+	b.TextColor3 = THEME.Accent
+	b.BackgroundColor3 = THEME.Card
+	b.AutoButtonColor = true
+	b.ZIndex = 2
+	b.Parent = innerFrame
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+	local st = Instance.new("UIStroke")
+	st.Color = THEME.DarkRed
+	st.Thickness = 1
+	st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	st.Parent = b
+	return b, st
+end
+
+local minusBtn = smallButton("−", UDim2.new(0, PADDING, 0, Y_SPEED_ROW), UDim2.new(0, ROW_HEIGHT, 0, ROW_HEIGHT))
+
+local speedBox = Instance.new("TextBox")
+speedBox.Name = "SpeedBox"
+speedBox.Size = UDim2.new(0, 70, 0, ROW_HEIGHT)
+speedBox.Position = UDim2.new(0, PADDING + ROW_HEIGHT + 6, 0, Y_SPEED_ROW)
+speedBox.BackgroundColor3 = THEME.Bg
+speedBox.Text = tostring(SPEED)
+speedBox.PlaceholderText = tostring(MIN_SPEED) .. "-" .. tostring(MAX_SPEED)
+speedBox.PlaceholderColor3 = THEME.SubText
+speedBox.TextColor3 = THEME.Text
+speedBox.Font = Enum.Font.GothamBold
+speedBox.TextSize = 14
+speedBox.ClearTextOnFocus = false
+speedBox.ZIndex = 2
+speedBox.Parent = innerFrame
+Instance.new("UICorner", speedBox).CornerRadius = UDim.new(0, 7)
+
+local boxStroke = Instance.new("UIStroke")
+boxStroke.Color = THEME.DarkRed
+boxStroke.Thickness = 1
+boxStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+boxStroke.Parent = speedBox
+
+local plusBtn = smallButton("+", UDim2.new(0, PADDING + ROW_HEIGHT + 6 + 70 + 6, 0, Y_SPEED_ROW), UDim2.new(0, ROW_HEIGHT, 0, ROW_HEIGHT))
+
+local rangeLabel = Instance.new("TextLabel")
+rangeLabel.Size = UDim2.new(1, -(PADDING + ROW_HEIGHT * 2 + 70 + 12 + 6) - PADDING, 0, ROW_HEIGHT)
+rangeLabel.Position = UDim2.new(0, PADDING + ROW_HEIGHT * 2 + 70 + 12 + 6, 0, Y_SPEED_ROW)
+rangeLabel.BackgroundTransparency = 1
+rangeLabel.Text = MIN_SPEED .. " – " .. MAX_SPEED
+rangeLabel.TextColor3 = THEME.SubText
+rangeLabel.Font = Enum.Font.Gotham
+rangeLabel.TextSize = 11
+rangeLabel.TextXAlignment = Enum.TextXAlignment.Right
+rangeLabel.ZIndex = 2
+rangeLabel.Parent = innerFrame
+
+--====================== LINHA DA TECLA (KEYBIND) ======================--
+-- Tecla do Speed:            [ Q ]
+
+local keyTitle = Instance.new("TextLabel")
+keyTitle.Size = UDim2.new(0, 104, 0, ROW_HEIGHT)
+keyTitle.Position = UDim2.new(0, PADDING, 0, Y_KEY_ROW)
+keyTitle.BackgroundTransparency = 1
+keyTitle.Text = "Tecla do Speed:"
+keyTitle.TextColor3 = THEME.Text
+keyTitle.Font = Enum.Font.GothamBold
+keyTitle.TextSize = 13
+keyTitle.TextXAlignment = Enum.TextXAlignment.Left
+keyTitle.ZIndex = 2
+keyTitle.Parent = innerFrame
+
+local keyBtn, keyStroke = smallButton("", UDim2.new(0, PADDING + 108, 0, Y_KEY_ROW), UDim2.new(1, -(PADDING + 108) - PADDING, 0, ROW_HEIGHT))
+keyBtn.Name = "KeybindButton"
+keyBtn.TextColor3 = THEME.Text
+keyBtn.TextScaled = true -- textos longos encolhem em vez de vazar
+
+local keyTextLimit = Instance.new("UITextSizeConstraint")
+keyTextLimit.MaxTextSize = 13
+keyTextLimit.MinTextSize = 8
+keyTextLimit.Parent = keyBtn
+
+local keyPadding = Instance.new("UIPadding")
+keyPadding.PaddingLeft = UDim.new(0, 4)
+keyPadding.PaddingRight = UDim.new(0, 4)
+keyPadding.Parent = keyBtn
 
 --======================== TOGGLE =========================--
 
@@ -521,6 +629,142 @@ track(player.CharacterAdded:Connect(function(char)
 	end
 end))
 
+--==================== AJUSTE DE VELOCIDADE ======================--
+-- O motor lê SPEED a cada frame: mudar o valor vale na hora, mesmo
+-- com o Speed Boost ligado (nada é reiniciado).
+
+local function formatSpeed(value)
+	if value == math.floor(value) then
+		return tostring(math.floor(value))
+	end
+	return string.format("%.1f", value)
+end
+
+-- Aceita só números; letras/vazio/NaN mantêm o valor atual.
+-- Retorna o valor aplicado.
+local function SetSpeed(value)
+	local n = tonumber(value)
+	if n and n == n and n ~= math.huge and n ~= -math.huge then
+		n = math.clamp(n, MIN_SPEED, MAX_SPEED)
+		SPEED = math.floor(n * 10 + 0.5) / 10 -- 1 casa decimal
+	end
+	speedLabel.Text = "Speed Value: " .. formatSpeed(SPEED)
+	speedBox.Text = formatSpeed(SPEED)
+	return SPEED
+end
+
+-- Enquanto digita: deixa só dígitos e um ponto (vírgula vira ponto)
+local filtering = false
+track(speedBox:GetPropertyChangedSignal("Text"):Connect(function()
+	if filtering then
+		return
+	end
+	local raw = speedBox.Text
+	local clean = string.gsub(raw, ",", ".")
+	clean = string.gsub(clean, "[^%d%.]", "")
+	local firstDot = string.find(clean, ".", 1, true)
+	if firstDot then
+		clean = string.sub(clean, 1, firstDot) .. string.gsub(string.sub(clean, firstDot + 1), "%.", "")
+	end
+	if #clean > 5 then
+		clean = string.sub(clean, 1, 5)
+	end
+	if clean ~= raw then
+		filtering = true
+		speedBox.Text = clean
+		filtering = false
+	end
+end))
+
+track(speedBox.Focused:Connect(function()
+	boxStroke.Color = THEME.Red
+end))
+
+-- Enter ou clicar fora: aplica (inválido/vazio volta ao valor atual)
+track(speedBox.FocusLost:Connect(function()
+	boxStroke.Color = THEME.DarkRed
+	SetSpeed(speedBox.Text)
+end))
+
+track(minusBtn.MouseButton1Click:Connect(function()
+	SetSpeed(SPEED - SPEED_STEP)
+end))
+
+track(plusBtn.MouseButton1Click:Connect(function()
+	SetSpeed(SPEED + SPEED_STEP)
+end))
+
+--==================== TROCA DA TECLA (KEYBIND) ======================--
+-- Clique no botão → "Pressione uma tecla..." → a próxima tecla do
+-- teclado (ou o botão do meio do mouse) vira o atalho do Speed Boost.
+--  • Esc ou clicar no botão de novo: cancela.
+--  • A tecla de ocultar (P) não é aceita e não oculta a GUI durante a
+--    captura.
+--  • Botão esquerdo/direito do mouse não são aceitos (cliques e câmera).
+--  • Sem resposta em 10 s: cancela sozinho.
+
+local capturing = false
+local captureToken = 0
+
+local function refreshKeyButton()
+	if capturing then
+		keyBtn.Text = "Pressione uma tecla..."
+		keyBtn.TextColor3 = THEME.Accent
+		keyStroke.Color = THEME.Red
+	else
+		keyBtn.Text = bindName(TOGGLE_SPEED) .. "  •  mudar"
+		keyBtn.TextColor3 = THEME.Text
+		keyStroke.Color = THEME.DarkRed
+	end
+end
+
+local function refreshSpeedText()
+	speedText.Text = "Speed Boost (" .. bindName(TOGGLE_SPEED) .. "): " .. (Enabled and "ON" or "OFF")
+end
+
+local function StopCapture()
+	capturing = false
+	captureToken += 1
+	refreshKeyButton()
+end
+
+local function StartCapture()
+	capturing = true
+	captureToken += 1
+	local token = captureToken
+	refreshKeyButton()
+	task.delay(10, function()
+		if capturing and captureToken == token then
+			StopCapture()
+		end
+	end)
+end
+
+-- Converte a entrada num atalho válido (ou nil se não serve).
+local function inputToBind(input)
+	if input.UserInputType == Enum.UserInputType.Keyboard then
+		if input.KeyCode ~= Enum.KeyCode.Unknown then
+			return input.KeyCode
+		end
+	elseif input.UserInputType == Enum.UserInputType.MouseButton3 then
+		return Enum.UserInputType.MouseButton3
+	end
+	return nil
+end
+
+local function flashKeyMessage(text)
+	keyBtn.Text = text
+	keyBtn.TextColor3 = THEME.Accent
+end
+
+track(keyBtn.MouseButton1Click:Connect(function()
+	if capturing then
+		StopCapture()
+	else
+		StartCapture()
+	end
+end))
+
 --==================== CONTROLES ======================--
 
 -- Aceita tecla (KeyCode) ou botão do mouse (UserInputType) sem erro.
@@ -545,8 +789,28 @@ end)
 
 -- ÚNICA conexão de teclado/mouse do script
 track(UIS.InputBegan:Connect(function(input, gameProcessed)
+	-- Modo de captura da tecla: tem prioridade sobre P e sobre o Speed
+	if capturing then
+		if input.KeyCode == Enum.KeyCode.Escape then
+			StopCapture()
+			return
+		end
+		local bind = inputToBind(input)
+		if not bind then
+			return -- clique/toque/movimento: continua esperando
+		end
+		if bind == TOGGLE_GUI then
+			flashKeyMessage(bindName(TOGGLE_GUI) .. " é a tecla de ocultar • outra")
+			return -- continua esperando, sem ocultar a GUI
+		end
+		TOGGLE_SPEED = bind
+		StopCapture()
+		refreshSpeedText()
+		return -- esta tecla NÃO liga/desliga o Speed agora
+	end
+
 	if gameProcessed then
-		return -- digitando no chat etc.
+		return -- digitando no chat / na caixa de velocidade etc.
 	end
 	if inputMatches(input, TOGGLE_GUI) then
 		ToggleFullHide()
@@ -582,6 +846,8 @@ screenGui.Destroying:Connect(Cleanup)
 
 --==================== INICIALIZAÇÃO ======================--
 
+SetSpeed(SPEED)
+refreshKeyButton()
 UpdateToggle(false)
 SetHidden(false)
 screenGui.Enabled = true
