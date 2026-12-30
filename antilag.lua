@@ -13,7 +13,7 @@ local KEY_CONFIG = {
     --   KEY         -> livre, funciona em qualquer aparelho
     --   KEY:HWID    -> só funciona no aparelho com esse HWID
     --   # ou --     -> comentário (linhas vazias também são ignoradas)
-    RemoteKeysURL = "https://raw.githubusercontent.com/SEU_USUARIO/SEU_REPO/main/keys.txt",
+    RemoteKeysURL = "https://raw.githubusercontent.com/yerdns/antlag/refs/heads/main/keys.txt",
     KeyFileName = "yerdna_key.txt",
     DiscordLink = "https://discord.gg/SEU_CONVITE",
 }
