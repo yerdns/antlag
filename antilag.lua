@@ -26,6 +26,7 @@ local CONFIG = {
     SweepInterval  = 30,    -- varredura completa
     PlotInterval   = 20,    -- atualização da área das bases
     PlotMargin     = 4,     -- folga em volta das bases (studs)
+    SettleTime     = 10,    -- boneco parado por esse tempo é NPC, não pet da esteira
     MiddleMargin   = 30,    -- folga do meio do mapa além das bases (studs)
     FloorMinSize   = 12,    -- largura mínima para contar como chão
     -- Nomes das pastas que guardam as bases
@@ -93,7 +94,8 @@ end
 
 -- Tudo começa DESLIGADO: nada no mapa muda até o primeiro clique
 local State = {
-    Map = false,     -- só a esteira e o meio do mapa
+    Belt = false,    -- pets e itens da esteira
+    Middle = false,  -- estruturas e props do meio do mapa
     Effects = false, -- efeitos dos pets
     Gray = false,    -- pets cinza
     Freeze = false,  -- pets parados dentro das bases
@@ -419,6 +421,7 @@ end
 -- CLASSIFICAÇÃO DE ÁREA
 ---------------------------------------------------------------------
 local petModels = {} -- [Model] = última área conhecida (false = ainda não vista)
+local rigMotion = {} -- [Model] = { origin, since, fresh, moved, settled }
 local frozen = {}    -- [Model] = dados do pet congelado na base
 local heldRoots = {} -- [Model ou peça] = último instante em que estava na mão
 
@@ -437,7 +440,22 @@ local function positionOf(inst)
     return nil
 end
 
--- Áreas: "char", "held", "plot", "map" (esteira e meio), "outer" (cenário distante), "other" ou nil (fora do Workspace)
+-- Separa pet da esteira de NPC do meio: o pet anda, o NPC fica parado
+local function rigZone(model, clutterAbove)
+    if clutterAbove then
+        return "middle"
+    end
+    local motion = rigMotion[model]
+    if motion and (motion.moved or (motion.fresh and not motion.settled)) then
+        return "belt"
+    elseif isClutterName(model.Name) or (motion and motion.settled) then
+        return "middle"
+    end
+    return "unsure" -- acabou de ser visto: a próxima checagem decide
+end
+
+-- Áreas: "char", "held", "plot", "belt" (esteira), "middle" (meio do mapa),
+-- "unsure" (boneco ainda não identificado), "outer" (cenário distante), "other" ou nil (fora do Workspace)
 -- Retorna também: é entulho conhecido?, modelo do pet
 local function classify(inst)
     local belt, clutter, inPlot, pet, held, char = false, false, false, nil, false, false
@@ -449,17 +467,22 @@ local function classify(inst)
         if plotContainers[current] then
             inPlot = true
         end
-        if petModels[current] ~= nil then
+        local isPet = petModels[current] ~= nil
+        if isPet then
             pet = current
+            clutter = false -- o nome do próprio pet não o transforma em loja ou máquina
         end
         if current:IsA("Model") and Players:GetPlayerFromCharacter(current) then
             char = true
+            if isPet then
+                pet = nil
+            end
         elseif current:IsA("Camera") or current:IsA("Terrain") then
             return "other", false, nil
         end
         local name = current.Name
         belt = belt or isBeltName(name)
-        clutter = clutter or isClutterName(name)
+        clutter = clutter or (not isPet and isClutterName(name))
         current = current.Parent
     end
     if not current then
@@ -472,7 +495,7 @@ local function classify(inst)
     elseif inPlot then
         return "plot", false, pet
     elseif belt then
-        return "map", clutter, pet
+        return "belt", clutter, pet
     end
     local position = positionOf(pet or inst)
     if position then
@@ -483,7 +506,8 @@ local function classify(inst)
         end
     end
     -- Sem bases identificadas, só esconde o que o nome confirma
-    if next(plotContainers) == nil and not clutter then
+    if next(plotContainers) == nil and not clutter
+        and not (pet and isClutterName(pet.Name)) then
         return "other", false, pet
     end
     if middle and position and not clutter and not pet then
@@ -492,7 +516,15 @@ local function classify(inst)
             return "outer", false, nil
         end
     end
-    return "map", clutter, pet
+    if pet then
+        return rigZone(pet, clutter), clutter, pet
+    end
+    return "middle", clutter, nil
+end
+
+-- Cada botão de limpeza responde só pela sua área
+local function isCleared(zone)
+    return (State.Belt and zone == "belt") or (State.Middle and zone == "middle")
 end
 
 local function isFloor(part)
@@ -562,7 +594,7 @@ function handlers.part(part)
     local zone, clutter, pet = classify(part)
     local record = records[part]
     local hiddenByUs = record ~= nil and record.Transparency ~= nil
-    local hide = State.Map and zone == "map"
+    local hide = isCleared(zone)
         and (hiddenByUs or part.Transparency < 1)
         and (clutter or pet ~= nil or not isFloor(part))
 
@@ -597,7 +629,7 @@ end
 function handlers.effect(effect)
     local zone = classify(effect)
     local wanted = (State.Effects and zone ~= nil and not (zone == "plot" and isFunctional(effect)))
-        or (State.Map and zone == "map")
+        or isCleared(zone)
     if effect.ClassName == "Highlight" and effect.Adornee then
         wanted = State.Effects
     end
@@ -616,7 +648,7 @@ end
 function handlers.gui(gui)
     local host = gui.Adornee or gui
     local zone, _, pet = classify(host)
-    local wanted = State.Map and zone == "map"
+    local wanted = isCleared(zone)
     if not wanted and State.Effects and pet then
         -- Brilho = só imagem. Nome, preço e renda (texto) ficam visíveis.
         wanted = gui:FindFirstChildWhichIsA("ImageLabel", true) ~= nil
@@ -629,20 +661,21 @@ end
 function handlers.decal(decal)
     local zone, _, pet = classify(decal)
     local clay = State.Clay and decal.ClassName == "Texture" and (zone == "plot" or zone == "held")
-    apply(decal, "Transparency", 1, (State.Map and zone == "map") or clay
+    apply(decal, "Transparency", 1, isCleared(zone) or clay
         or (State.Gray and pet ~= nil and zone ~= nil))
 end
 
 -- Só esconde o balão: a tecla continua funcionando no PC
 function handlers.prompt(prompt)
+    local zone = classify(prompt)
     apply(prompt, "Style", Enum.ProximityPromptStyle.Custom,
-        State.Prompts and classify(prompt) == "map")
+        State.Prompts and (zone == "belt" or zone == "middle" or zone == "unsure"))
 end
 
 -- Massinha vale para o cenário todo; Pets Cinza, só para pets
 local function wantsNoTexture(inst)
     local zone, _, pet = classify(inst)
-    return (State.Clay and (zone == "plot" or zone == "held" or zone == "map" or zone == "outer"))
+    return (State.Clay and zone ~= nil and zone ~= "char" and zone ~= "other")
         or (State.Gray and pet ~= nil and zone ~= nil)
 end
 
@@ -677,12 +710,15 @@ local function reattachUnwanted()
     end
 end
 
-function handlers.rig(rig)
+function handlers.rig(rig, fresh)
     local model = rig.Parent
     if model and model:IsA("Model") and model ~= Workspace
         and not Players:GetPlayerFromCharacter(model) and petModels[model] == nil then
         petModels[model] = false
+        rigMotion[model] = { since = os.clock(), fresh = fresh == true }
+        return model
     end
+    return nil
 end
 
 function handlers.post(effect)
@@ -697,8 +733,9 @@ local function process(inst)
     local handler = handlers[KIND[inst.ClassName]]
     if handler then
         recoverClone(inst)
-        handler(inst)
+        return handler(inst, true) -- só handlers.rig devolve algo: o pet recém-identificado
     end
+    return nil
 end
 
 local grassChanged, grassOriginal = false, true
@@ -967,13 +1004,32 @@ local function updateHeld()
 end
 
 -- Pet comprado anda da esteira até a base: reavalia ao trocar de área
+-- Posição de uma peça real: o pivô pode não acompanhar modelos sem PrimaryPart
+local function trackMotion(model)
+    local motion = rigMotion[model]
+    if not motion or motion.moved then
+        return
+    end
+    local part = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+    if not part then
+        return
+    end
+    motion.origin = motion.origin or part.Position
+    if (part.Position - motion.origin).Magnitude > 1 then
+        motion.moved = true
+    elseif os.clock() - motion.since > CONFIG.SettleTime then
+        motion.settled = true
+    end
+end
+
 local lastPositions = {} -- [Model] = posição na checagem anterior
 local function updatePets()
     local gone, changed, still = {}, {}, {}
     for model, lastZone in pairs(petModels) do
-        if not model:IsDescendantOf(Workspace) then
+        if not model:IsDescendantOf(Workspace) or Players:GetPlayerFromCharacter(model) then
             gone[#gone + 1] = model
         else
+            trackMotion(model)
             local zone, _, topPet = classify(model)
             local position = model:GetPivot().Position
             local last = lastPositions[model]
@@ -990,6 +1046,7 @@ local function updatePets()
     end
     for _, model in ipairs(gone) do
         petModels[model] = nil
+        rigMotion[model] = nil
         lastPositions[model] = nil
         thawPet(model)
     end
@@ -1080,6 +1137,7 @@ local function setOption(name, enabled)
         fullSweep(true)
         if not anyActive() then
             table.clear(petModels)
+            table.clear(rigMotion)
             table.clear(lastPositions)
         end
     end)
@@ -1106,6 +1164,15 @@ local function startOptimizer()
             end)
         end
         push(fastQueue, inst)
+        if KIND[inst.ClassName] == "rig" then
+            -- Identifica o pet antes de a fila tratar as peças dele
+            task.defer(function()
+                local ok, model = pcall(handlers.rig, inst, true)
+                if ok and model then
+                    pushTree(fastQueue, model)
+                end
+            end)
+        end
     end)
     connect(Workspace.DescendantRemoving, function(inst)
         -- Saiu do mapa (mochila, pool...): devolve o original
@@ -1140,7 +1207,10 @@ local function startOptimizer()
                 if not inst then
                     break
                 end
-                pcall(process, inst)
+                local ok, newPet = pcall(process, inst)
+                if ok and newPet then
+                    pushTree(fastQueue, newPet)
+                end
             until os.clock() - started > CONFIG.FrameBudget
             task.wait()
         end
@@ -1200,6 +1270,7 @@ function Session.Cleanup()
         reattach(appearance)
     end
     table.clear(petModels)
+    table.clear(rigMotion)
     table.clear(heldRoots)
     if env[GLOBAL_KEY] == Session then
         env[GLOBAL_KEY] = nil
@@ -1589,7 +1660,7 @@ local function memoryMb()
 end
 
 local function buildMain()
-    local window, headerButton = newWindow(480, "🕷️ YERDNA ANTI-LAG V2 🕷️", "Steal a Brainrot • limpeza extrema")
+    local window, headerButton = newWindow(530, "🕷️ YERDNA ANTI-LAG V2 🕷️", "Steal a Brainrot • limpeza extrema")
 
     -- Botão flutuante (reabre no celular)
     local bubble = create("TextButton", {
@@ -1642,13 +1713,14 @@ local function buildMain()
     }, window)
     create("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, list)
 
-    toggleRow(list, 1, "🕸️ Limpar Esteira e Meio", "Pets da esteira, máquinas, lojas, portal, árvore, roleta", "Map")
-    toggleRow(list, 2, "🕷️ Remover efeitos dos pets", "Partículas, luzes, brilhos e trilhas", "Effects")
-    toggleRow(list, 3, "🕸️ Pets Cinza", "Todos os pets em cinza sólido, sem textura", "Gray")
-    toggleRow(list, 4, "🕷️ Congelar Pets na Base", "Para os pets das bases; na mão, solta", "Freeze")
-    toggleRow(list, 5, "🕸️ Modo massinha", "Remove texturas e reflexos do cenário", "Clay")
-    toggleRow(list, 6, "🕷️ Otimização extrema", "Sombras, pós-efeitos e água", "Light")
-    toggleRow(list, 7, "🕸️ Ocultar prompts do meio", "No celular, impede comprar na esteira", "Prompts")
+    toggleRow(list, 1, "🕷️ Limpar Esteira", "Só os pets e itens da esteira", "Belt")
+    toggleRow(list, 2, "🕸️ Limpar Meio", "Máquinas, lojas, portal, árvore, roleta e enfeites", "Middle")
+    toggleRow(list, 3, "🕷️ Remover efeitos dos pets", "Partículas, luzes, brilhos e trilhas", "Effects")
+    toggleRow(list, 4, "🕸️ Pets Cinza", "Todos os pets em cinza sólido, sem textura", "Gray")
+    toggleRow(list, 5, "🕷️ Congelar Pets na Base", "Para os pets das bases; na mão, solta", "Freeze")
+    toggleRow(list, 6, "🕸️ Modo massinha", "Remove texturas e reflexos do cenário", "Clay")
+    toggleRow(list, 7, "🕷️ Otimização extrema", "Sombras, pós-efeitos e água", "Light")
+    toggleRow(list, 8, "🕸️ Ocultar prompts do meio", "No celular, impede comprar na esteira", "Prompts")
     actionButton(list, "🧹 LIMPAR MEMÓRIA", function(button)
         local before = memoryMb()
         button.Text = "Limpando..."
@@ -1666,7 +1738,7 @@ local function buildMain()
                 end
             end
         end)
-    end, { LayoutOrder = 8 })
+    end, { LayoutOrder = 9 })
     if KEY_CONFIG.Enabled then
         actionButton(list, "🔑 TROCAR / RESETAR KEY", function()
             KeySystem.Delete()
@@ -1680,7 +1752,7 @@ local function buildMain()
             end
             mainPanel.Hide()
             requestKey("Key removida. Digite uma nova key.")
-        end, { LayoutOrder = 9, BackgroundColor3 = PANEL })
+        end, { LayoutOrder = 10, BackgroundColor3 = PANEL })
     end
 
     local frames, last = 0, os.clock()
