@@ -26,6 +26,7 @@ local CONFIG = {
     SweepInterval  = 30,    -- varredura completa
     PlotInterval   = 20,    -- atualização da área das bases
     PlotMargin     = 4,     -- folga em volta das bases (studs)
+    MiddleMargin   = 30,    -- folga do meio do mapa além das bases (studs)
     FloorMinSize   = 12,    -- largura mínima para contar como chão
     -- Nomes das pastas que guardam as bases
     PlotContainers = { "Plots", "Bases", "PlayerPlots", "PlayerBases", "Lotes" },
@@ -92,7 +93,7 @@ end
 
 -- Tudo começa DESLIGADO: nada no mapa muda até o primeiro clique
 local State = {
-    Map = false,     -- meio do mapa e esteira
+    Map = false,     -- só a esteira e o meio do mapa
     Effects = false, -- efeitos dos pets
     Gray = false,    -- pets cinza
     Freeze = false,  -- pets parados dentro das bases
@@ -303,6 +304,7 @@ local plotContainers = {} -- [Instance] = true
 local plotBoxes = {}      -- { cf, half }
 local plotFloors = {}     -- [plot] = altura do chão
 local groundY = nil
+local middle = nil         -- { center, radius }: círculo que contém todas as bases
 
 local function worldExtents(part)
     local cf, size = part.CFrame, part.Size
@@ -374,12 +376,13 @@ local function refreshPlots()
     end
 
     local boxes, floors, floorCache = {}, {}, {}
-    local sum = Vector3.new(0, 0, 0)
+    local sum, measured = Vector3.new(0, 0, 0), 0
     for _, plot in ipairs(plots) do
         local ok, cf, size = pcall(plot.GetBoundingBox, plot)
         if ok and size.Magnitude > 1 then
             boxes[#boxes + 1] = { cf = cf, half = size / 2 }
             sum = sum + cf.Position
+            measured = measured + 1
         end
         local floor = plotFloors[plot] or findPlotFloor(plot)
         floorCache[plot] = floor
@@ -397,8 +400,18 @@ local function refreshPlots()
             end
         end
     end
+    local area = nil
+    if #boxes >= 2 then
+        local center, radius = sum / measured, 0
+        for _, box in ipairs(boxes) do
+            local offset = box.cf.Position - center
+            local corner = math.sqrt(box.half.X ^ 2 + box.half.Z ^ 2)
+            radius = math.max(radius, math.sqrt(offset.X ^ 2 + offset.Z ^ 2) + corner)
+        end
+        area = { center = center, radius = radius + CONFIG.MiddleMargin }
+    end
     table.sort(floors)
-    plotContainers, plotBoxes, plotFloors = containers, boxes, floorCache
+    plotContainers, plotBoxes, plotFloors, middle = containers, boxes, floorCache, area
     groundY = floors[math.ceil(#floors / 2)]
 end
 
@@ -424,7 +437,7 @@ local function positionOf(inst)
     return nil
 end
 
--- Áreas: "char", "held", "plot", "map", "other" ou nil (fora do Workspace)
+-- Áreas: "char", "held", "plot", "map" (esteira e meio), "outer" (cenário distante), "other" ou nil (fora do Workspace)
 -- Retorna também: é entulho conhecido?, modelo do pet
 local function classify(inst)
     local belt, clutter, inPlot, pet, held, char = false, false, false, nil, false, false
@@ -472,6 +485,12 @@ local function classify(inst)
     -- Sem bases identificadas, só esconde o que o nome confirma
     if next(plotContainers) == nil and not clutter then
         return "other", false, pet
+    end
+    if middle and position and not clutter and not pet then
+        local offset = position - middle.center
+        if offset.X ^ 2 + offset.Z ^ 2 > middle.radius ^ 2 then
+            return "outer", false, nil
+        end
     end
     return "map", clutter, pet
 end
@@ -623,7 +642,7 @@ end
 -- Massinha vale para o cenário todo; Pets Cinza, só para pets
 local function wantsNoTexture(inst)
     local zone, _, pet = classify(inst)
-    return (State.Clay and (zone == "plot" or zone == "held" or zone == "map"))
+    return (State.Clay and (zone == "plot" or zone == "held" or zone == "map" or zone == "outer"))
         or (State.Gray and pet ~= nil and zone ~= nil)
 end
 
@@ -1623,7 +1642,7 @@ local function buildMain()
     }, window)
     create("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, list)
 
-    toggleRow(list, 1, "🕸️ Limpar meio + esteira", "Pets, máquinas, lojas, portal, árvore, roleta", "Map")
+    toggleRow(list, 1, "🕸️ Limpar Esteira e Meio", "Pets da esteira, máquinas, lojas, portal, árvore, roleta", "Map")
     toggleRow(list, 2, "🕷️ Remover efeitos dos pets", "Partículas, luzes, brilhos e trilhas", "Effects")
     toggleRow(list, 3, "🕸️ Pets Cinza", "Todos os pets em cinza sólido, sem textura", "Gray")
     toggleRow(list, 4, "🕷️ Congelar Pets na Base", "Para os pets das bases; na mão, solta", "Freeze")
@@ -1767,9 +1786,6 @@ end
 
 -- Só chama onSuccess com uma key aprovada
 local function login(onSuccess)
-    if string.find(KEY_CONFIG.RemoteKeysURL, "SEU_USUARIO", 1, true) then
-        warn("[YERDNA KEY SYSTEM] Configure RemoteKeysURL no topo do script.")
-    end
     local message = nil
     local saved = KeySystem.Load()
     if saved then
